@@ -9,5 +9,7 @@
 # Notas locales (no se suben)
 /PROMPT-INICIO.md
 
-# Se compila localmente (npm run build); no se versiona
-/dist/
+# dist/ is committed: Orca installs plugins straight from the Git tag.
+# Only the unpacked development copy of the Vue/TS runtime stays out (releases download it from npm).
+/dist/web-runtime/
+/dist/web-runtime.tar.gz

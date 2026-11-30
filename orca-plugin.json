@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "orcaj",
   "name": "OrcaJ",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Code navigation for Java, Vue and JS/TS, Java semantic coloring and same-version Git commit review, with One Dark and IDEA palettes.",
   "engines": {
     "orca": ">=1.4.248"
@@ -137,7 +137,7 @@
     "name": "juansarnaude",
     "url": "https://github.com/juansarnaude"
   },
-  "repository": "https://github.com/juansarnaude/OrcaJ",
-  "homepage": "https://github.com/juansarnaude/OrcaJ",
+  "repository": "https://github.com/juansarnaude/orcaj",
+  "homepage": "https://github.com/juansarnaude/orcaj",
   "license": "MIT"
 }

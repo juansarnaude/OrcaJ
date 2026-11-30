@@ -1,8 +1,36 @@
 # OrcaJ
 
-> **OrcaJ is an audited fork of [JumpLens](https://github.com/2589195970/JumpLens)** by 2589195970 (MIT license, preserved in `LICENSE`). All credit for the original plugin belongs to its author. This fork is always built from source (`dist/` is not versioned) and is maintained with its own changes: see `AUDIT.md` for the security review.
->
-> The rest of this README is the original project's, translated to English. Note that the installation instructions below point to the original upstream repository (`2589195970/JumpLens`), not to this fork. The plugin identifier of this fork is `orcaj`.
+IntelliJ-style code navigation for Orca: Ctrl+Click to definition, implementations, references, file search and back/forward, for Java (Spring, Maven/Gradle, Lombok), TypeScript/JavaScript and Vue.
+
+> **OrcaJ is an audited fork of [JumpLens](https://github.com/2589195970/JumpLens)** by 2589195970 (MIT license, preserved in `LICENSE`). All credit for the original plugin belongs to its author. See `AUDIT.md` for the security review of the original code and the status of every finding.
+
+## What OrcaJ adds
+
+- Windows support (the original only worked on macOS/Linux).
+- Library and JDK classes open as real read-only tabs, written under `<workspace>/.orcaj/sources` (excluded from Git through `.git/info/exclude`).
+- Ctrl/Cmd hover underlines resolvable symbols, a loading bar in the footer, and a palette that follows Orca's theme.
+- Speed: a shared Java server that survives Orca stopping the plugin (reconnects in milliseconds) and new editor tabs in about half a second.
+- Pinned SHA-256 for every runtime download, a filtered environment for child processes, hardened Git calls, and validated settings.
+
+## Install
+
+Find **OrcaJ** in Orca's plugin directory, or run `orca plugin install juansarnaude/orcaj`.
+
+## Good to know before installing
+
+- **It runs with your user account** (`trusted-worker`), like any Orca plugin with its own process.
+- **Opening a project runs its build tooling.** The Java server imports Maven/Gradle projects (which can execute their build scripts) and the Vue/TypeScript server loads `tsconfig` plugins. Only open projects you trust.
+- **Downloads on first use**, each checked against a hash pinned in the plugin: Eclipse JDT LS 1.63.0 (download.eclipse.org), Eclipse Temurin JDK 25 when no Java 25+ is installed (github.com/adoptium), Lombok 1.18.42 (repo.maven.apache.org), and the Vue/TypeScript server packages (registry.npmjs.org, SHA-512 from `package-lock.json`). Everything goes to `~/.cache/orca-java-navigation`.
+- **A Java process stays running in the background** (about 1 GB of memory) so reopening files is instant. It stops by itself after 8 hours without use, at most 3 projects keep one, and *Reconnect language service* in the editor's `···` menu restarts it.
+- No telemetry: nothing about your code is sent anywhere.
+
+## Build from source
+
+Node 22+: `npm ci --ignore-scripts && npm run build && npm test`, then `npm run package` and `orca plugin install ./releases/orcaj-<version>`.
+
+---
+
+The rest of this README is the original project's, translated to English. Its installation instructions point to the original upstream repository (`2589195970/JumpLens`), not to OrcaJ.
 
 ---
 

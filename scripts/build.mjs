@@ -3,16 +3,14 @@ import { mkdir, copyFile, cp, writeFile, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
 await import('./generate-syntax.mjs');
 await mkdir('dist', { recursive: true });
 execFileSync(process.execPath, ['--import', 'tsx', 'scripts/generate-appearance.ts'], { stdio: 'inherit' });
 // Separate process that keeps JDT LS alive between worker restarts (started detached by src/jdtls-daemon.ts).
 await build({ entryPoints: ['src/jdtls-broker.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node22', outfile: 'dist/jdtls-broker.mjs', packages: 'bundle', banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' } });
 execFileSync(process.execPath, ['--check', 'dist/jdtls-broker.mjs']);
-await build({ entryPoints: ['editor/main.ts'], bundle: true, platform: 'browser', format: 'esm', target: 'chrome130', outfile: 'dist/editor.js', minify: true });
-await build({ entryPoints: ['editor/review.ts'], bundle: true, platform: 'browser', format: 'esm', target: 'chrome130', outfile: 'dist/review.js', minify: true });
+await build({ entryPoints: ['editor/main.ts'], bundle: true, platform: 'browser', format: 'esm', target: 'chrome130', outfile: 'dist/editor.js', minify: false });
+await build({ entryPoints: ['editor/review.ts'], bundle: true, platform: 'browser', format: 'esm', target: 'chrome130', outfile: 'dist/review.js', minify: false });
 await copyFile('editor/review.html', 'dist/review.html');
 await copyFile('editor/review.css', 'dist/review.css');
 await copyFile('editor/review-template.json', 'dist/review-template.json');
@@ -25,6 +23,12 @@ await rm('dist/typescript', { recursive: true, force: true });
 await rm('dist/web-runtime', { recursive: true, force: true });
 const runtimeModules = path.resolve('dist/web-runtime/node_modules');
 const copied = new Map();
+// Orca's community directory refuses archives inside a plugin, and ~1,430 loose files make Orca's per-tab integrity check
+// take 2-3 s. So the release ships only a list: each package's npm tarball URL and SHA-512 from package-lock.json, which
+// the worker downloads and verifies on first use. Packages not on the npm registry are shipped as loose files.
+const lock = JSON.parse(await readFile('package-lock.json', 'utf8')).packages;
+const fetched = [];
+const bundled = [];
 async function copyPackage(name, from, parentModules = runtimeModules) {
   const require = createRequire(path.join(from, 'package.json'));
   let packageFile;
@@ -44,6 +48,10 @@ async function copyPackage(name, from, parentModules = runtimeModules) {
   if (installed === metadata.version) return;
   const target = path.join(installed ? parentModules : runtimeModules, name);
   if (!installed) copied.set(name, metadata.version);
+  const lockEntry = lock[path.relative(process.cwd(), path.dirname(packageFile)).split(path.sep).join('/')];
+  const relative = path.relative(runtimeModules, target).split(path.sep).join('/');
+  if (lockEntry?.resolved?.startsWith('https://registry.npmjs.org/') && /^sha512-/.test(lockEntry.integrity ?? '')) fetched.push({ path: relative, name, version: metadata.version, url: lockEntry.resolved, integrity: lockEntry.integrity });
+  else bundled.push(relative);
   await cp(path.dirname(packageFile), target, { recursive: true, filter: (file) => {
     if (path.basename(file) === 'node_modules' || file.endsWith('.map')) return false;
     if (/\.(?:md|markdown|tsbuildinfo|yml|yaml)$/.test(file) && !/licen[cs]e/i.test(path.basename(file))) return false;
@@ -55,14 +63,13 @@ async function copyPackage(name, from, parentModules = runtimeModules) {
 }
 await copyPackage('@vue/language-server', process.cwd());
 await copyPackage('typescript', process.cwd());
-// Orca hashes every file of a plugin each time it opens one of its editor tabs (cached 10 s): ship the ~1,430 runtime
-// files as one archive (2-3 s per tab -> ~50 ms). The worker checks this SHA-256 before unpacking it into the cache.
-const windowsTar = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
-const tar = process.platform === 'win32' && existsSync(windowsTar) ? windowsTar : 'tar';
 await rm('dist/web-runtime.tar.gz', { force: true });
-execFileSync(tar, ['-czf', 'dist/web-runtime.tar.gz', '-C', 'dist', 'web-runtime']);
-const webRuntimeSha256 = createHash('sha256').update(await readFile('dist/web-runtime.tar.gz')).digest('hex');
-await build({ entryPoints: ['src/worker.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node22', outfile: 'dist/worker.mjs', packages: 'bundle', define: { __WEB_RUNTIME_SHA256__: JSON.stringify(webRuntimeSha256) }, banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' } });
+await rm('dist/web-runtime-bundled', { recursive: true, force: true });
+for (const relative of bundled) await cp(path.join(runtimeModules, relative), path.join('dist/web-runtime-bundled', relative), { recursive: true, filter: (file) => path.basename(file) !== 'node_modules' });
+fetched.sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path));
+await writeFile('dist/web-runtime.json', JSON.stringify({ packages: fetched, bundled }, null, 1) + '\n');
+console.log(`web runtime: ${fetched.length} packages from npm, ${bundled.length} bundled (${bundled.join(', ')})`);
+await build({ entryPoints: ['src/worker.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node22', outfile: 'dist/worker.mjs', packages: 'bundle', banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' } });
 execFileSync(process.execPath, ['--check', 'dist/worker.mjs']);
 await writeFile('dist/THIRD-PARTY-NOTICES.txt', 'CodeMirror and Lezer: MIT license, https://github.com/codemirror\nvscode-jsonrpc: MIT license, https://github.com/microsoft/vscode-languageserver-node\nEclipse JDT LS and Eclipse Temurin are downloaded separately from their official distribution services.\n');
 await copyFile('editor/VUE-SYNTAX-LICENSE.txt', 'dist/VUE-SYNTAX-LICENSE.txt');

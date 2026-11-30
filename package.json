@@ -1,6 +1,6 @@
 {
   "name": "orcaj",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -46,10 +46,10 @@
   "author": "juansarnaude",
   "repository": {
     "type": "git",
-    "url": "https://github.com/juansarnaude/OrcaJ.git"
+    "url": "https://github.com/juansarnaude/orcaj.git"
   },
-  "homepage": "https://github.com/juansarnaude/OrcaJ",
+  "homepage": "https://github.com/juansarnaude/orcaj",
   "bugs": {
-    "url": "https://github.com/juansarnaude/OrcaJ/issues"
+    "url": "https://github.com/juansarnaude/orcaj/issues"
   }
 }
