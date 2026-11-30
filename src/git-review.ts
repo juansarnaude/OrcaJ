@@ -13,8 +13,12 @@ const sourceFile = /\.(?:java|xml|properties|gradle|kts|json|vue|[cm]?[jt]sx?|cs
 const ignored = /(?:^|\/)(?:node_modules|target|build|dist|package-output|\.git)\//;
 const snapshots = new Map<string, Promise<string>>();
 
+// Repositories can be untrusted: never let their config start helper programs (fsmonitor), never prompt, never take index locks.
+const GIT_SAFE = ['-c', 'core.fsmonitor=false'];
+const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
+
 async function git(repository: string, args: string[], maxBuffer = 4 * 1024 * 1024): Promise<string> {
-  return (await run('git', ['-C', repository, ...args], { encoding: 'utf8', maxBuffer, timeout: 30_000 })).stdout;
+  return (await run('git', ['-C', repository, ...GIT_SAFE, ...args], { encoding: 'utf8', maxBuffer, timeout: 30_000, env: GIT_ENV })).stdout;
 }
 
 export async function gitRepositories(workspaceRoot: string): Promise<string[]> {
@@ -45,10 +49,10 @@ export function changedPaths(output: string): ChangedFile[] {
   for (let i = 0; i < fields.length && fields[i];) {
     const status = fields[i++];
     const first = fields[i++];
-    if (!first) throw new Error('Git 文件清单不完整');
+    if (!first) throw new Error('The Git file list is incomplete');
     if (/^[RC]/.test(status)) {
       const afterPath = fields[i++];
-      if (!afterPath) throw new Error('Git 重命名记录不完整');
+      if (!afterPath) throw new Error('The Git rename record is incomplete');
       files.push({ status, beforePath: first, afterPath });
     } else files.push({ status, ...(status !== 'A' ? { beforePath: first } : {}), ...(status !== 'D' ? { afterPath: first } : {}) });
   }
@@ -56,13 +60,13 @@ export function changedPaths(output: string): ChangedFile[] {
 }
 
 export async function reviewCommit(repository: string, ref: string): Promise<ReviewCommit> {
-  if (!ref || ref.length > 200 || /[\0\r\n]/.test(ref) || ref.startsWith('-')) throw new Error('提交标识无效');
+  if (!ref || ref.length > 200 || /[\0\r\n]/.test(ref) || ref.startsWith('-')) throw new Error('Invalid commit identifier');
   const revision = (await git(repository, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`])).trim();
   const metadata = (await git(repository, ['show', '-s', '--format=%P%n%s%n%aI', revision])).trimEnd().split('\n');
   const parent = metadata[0].split(' ')[0] || undefined;
   const output = parent
-    ? await git(repository, ['diff', '--name-status', '-z', '--find-renames', parent, revision, '--'])
-    : await git(repository, ['diff-tree', '--root', '--no-commit-id', '-r', '--name-status', '-z', revision, '--']);
+    ? await git(repository, ['diff', '--no-ext-diff', '--no-textconv', '--name-status', '-z', '--find-renames', parent, revision, '--'])
+    : await git(repository, ['diff-tree', '--no-ext-diff', '--no-textconv', '--root', '--no-commit-id', '-r', '--name-status', '-z', revision, '--']);
   return { revision, parent, subject: metadata[1], date: metadata[2], files: changedPaths(output) };
 }
 
@@ -70,9 +74,9 @@ export async function revisionDocument(repository: string, commit: ReviewCommit,
   const revision = side === 'before' ? commit.parent : commit.revision;
   const filename = side === 'before' ? file.beforePath : file.afterPath;
   if (!revision || !filename) return;
-  const contents = await run('git', ['-C', repository, 'show', `${revision}:${filename}`], { encoding: 'buffer', maxBuffer: 450_000, timeout: 15_000 });
+  const contents = await run('git', ['-C', repository, ...GIT_SAFE, 'show', '--no-textconv', `${revision}:${filename}`], { encoding: 'buffer', maxBuffer: 450_000, timeout: 15_000, env: GIT_ENV });
   const buffer = contents.stdout as unknown as Buffer;
-  if (buffer.includes(0)) throw new Error('当前文件是二进制文件，不能作为源码显示');
+  if (buffer.includes(0)) throw new Error('The file is binary and cannot be shown as source code');
   // CodeMirror stores LF internally; LSP offsets must use that same document representation.
   return { repository, revision, path: filename, side, text: buffer.toString('utf8').replace(/\r\n?/g, '\n') };
 }
@@ -80,14 +84,14 @@ export async function revisionDocument(repository: string, commit: ReviewCommit,
 type TreeFile = { path: string; object: string; size: number };
 function readObjects(repository: string, objects: string[]): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const child = execFile('git', ['-C', repository, 'cat-file', '--batch'], { encoding: 'buffer', maxBuffer: 70 * 1024 * 1024, timeout: 60_000 }, (error, stdout) => error ? reject(error) : resolve(stdout));
+    const child = execFile('git', ['-C', repository, ...GIT_SAFE, 'cat-file', '--batch'], { encoding: 'buffer', maxBuffer: 70 * 1024 * 1024, timeout: 60_000, env: GIT_ENV }, (error, stdout) => error ? reject(error) : resolve(stdout));
     child.stdin?.on('error', reject);
     child.stdin?.end(objects.join('\n') + '\n');
   });
 }
 
 export async function revisionWorkspace(repository: string, revision: string, cacheRoot = path.join(CACHE, 'revisions')): Promise<string> {
-  if (!/^[a-f0-9]{40,64}$/.test(revision)) throw new Error('历史分析需要完整提交哈希');
+  if (!/^[a-f0-9]{40,64}$/.test(revision)) throw new Error('Historical analysis needs the full commit hash');
   const key = createHash('sha256').update(`${repository}\0${revision}`).digest('hex').slice(0, 32);
   const directory = path.join(cacheRoot, key);
   const old = snapshots.get(directory);
@@ -101,10 +105,10 @@ export async function revisionWorkspace(repository: string, revision: string, ca
       const [mode, type, object, size] = line.slice(0, at).trim().split(/\s+/);
       const filename = line.slice(at + 1);
       if (!/^100(?:644|755)$/.test(mode) || type !== 'blob' || !sourceFile.test(filename) || ignored.test(filename)) continue;
-      if (!inside(directory, path.resolve(directory, filename))) throw new Error('历史源码路径无效');
+      if (!inside(directory, path.resolve(directory, filename))) throw new Error('Invalid historical source path');
       files.push({ path: filename, object, size: Number(size) });
     }
-    if (files.length > 20_000 || files.reduce((total, file) => total + file.size, 0) > 64 * 1024 * 1024) throw new Error('历史工程源码超过分析缓存上限，可继续阅读语法高亮');
+    if (files.length > 20_000 || files.reduce((total, file) => total + file.size, 0) > 64 * 1024 * 1024) throw new Error('The historical project source exceeds the analysis cache limit; you can still read it with syntax highlighting');
     const staging = `${directory}.partial-${process.pid}-${Date.now()}`;
     await mkdir(staging, { recursive: true });
     try {
@@ -113,7 +117,7 @@ export async function revisionWorkspace(repository: string, revision: string, ca
       for (const file of files) {
         const end = contents.indexOf(10, offset);
         const header = contents.subarray(offset, end).toString('ascii');
-        if (end < 0 || header !== `${file.object} blob ${file.size}` || end + 1 + file.size >= contents.length) throw new Error('历史源码对象读取失败');
+        if (end < 0 || header !== `${file.object} blob ${file.size}` || end + 1 + file.size >= contents.length) throw new Error('Failed to read a historical source object');
         const destination = path.join(staging, file.path);
         await mkdir(path.dirname(destination), { recursive: true });
         await writeFile(destination, contents.subarray(end + 1, end + 1 + file.size));

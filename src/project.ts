@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { run } from './runtime';
+import { run, withProfile } from './runtime';
+import { isLibrarySource } from './library-source';
 import type { DocumentContext, Workspace } from './types';
 import { languageForPath, sourceExtensions } from './languages';
 
@@ -13,27 +14,47 @@ function bundled(...parts: string[]): string | undefined {
   const file = path.join(process.execPath.slice(0, at + marker.length), 'Resources', ...parts);
   return existsSync(file) ? file : undefined;
 }
-export const CLI = bundled('bin', 'orca') ?? 'orca';
-const RG = bundled('ripgrep', `${process.platform}-${process.arch}`, 'rg') ?? 'rg';
+/**
+ * Orca's own `resources` folder: the CLI lives in `bin/` and ripgrep in `ripgrep/<platform>-<arch>/`.
+ * The worker runs inside Orca's executable (cwd = its install folder), so a bare `orca` would resolve to the
+ * app itself on Windows. Use absolute paths: first beside the running executable, then from the CLI on PATH.
+ */
+function orcaResources(): string | undefined {
+  const cli = process.platform === 'win32' ? 'orca.exe' : 'orca';
+  const beside = path.join(path.dirname(process.execPath), 'resources');
+  if (existsSync(path.join(beside, 'bin', cli))) return beside;
+  for (const directory of (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
+    if (path.basename(directory).toLowerCase() === 'bin' && existsSync(path.join(directory, cli))) return path.resolve(directory, '..');
+  }
+}
+/** Environment for the Orca CLI: the worker's own, completed with the profile folders the CLI requires. */
+export const CLI_ENV = withProfile(process.env);
+const RESOURCES = orcaResources();
+const EXE = process.platform === 'win32' ? '.exe' : '';
+export const CLI = bundled('bin', 'orca') ?? (RESOURCES ? path.join(RESOURCES, 'bin', `orca${EXE}`) : 'orca');
+const RG = bundled('ripgrep', `${process.platform}-${process.arch}`, 'rg') ?? ((): string => {
+  const file = RESOURCES && path.join(RESOURCES, 'ripgrep', `${process.platform}-${process.arch}`, `rg${EXE}`);
+  return file && existsSync(file) ? file : 'rg';
+})();
 
 export async function activeWorkspace(): Promise<Workspace> {
-  const { stdout } = await run(CLI, ['worktree', 'ps', '--limit', '10000', '--json'], { timeout: 12_000, maxBuffer: 16 * 1024 * 1024 });
+  const { stdout } = await run(CLI, ['worktree', 'ps', '--limit', '10000', '--json'], { timeout: 12_000, maxBuffer: 16 * 1024 * 1024, env: CLI_ENV });
   const response = JSON.parse(stdout);
-  if (!response.ok) throw new Error(response.error?.message ?? '无法读取 Orca 工作区');
+  if (!response.ok) throw new Error(response.error?.message ?? 'Could not read the Orca workspace');
   const active = response.result.worktrees.filter((row: { isActive: boolean }) => row.isActive);
-  if (active.length !== 1) throw new Error('请先在 Orca 中选择当前工程的工作区');
+  if (active.length !== 1) throw new Error('First select the workspace of the current project in Orca');
   const row = active[0];
-  if ((row.hostId && row.hostId !== 'local') || row.address?.environment !== 'local') throw new Error('代码导航目前支持本机工作区');
-  if (!row.address?.worktree) throw new Error('当前工作区地址不可用');
+  if ((row.hostId && row.hostId !== 'local') || row.address?.environment !== 'local') throw new Error('Code navigation only works with local workspaces');
+  if (!row.address?.worktree) throw new Error('The current workspace address is unavailable');
   return { root: await realpath(row.path), selector: row.address.worktree };
 }
 
 export async function workspaceBySelector(selector: string): Promise<Workspace> {
-  if (!selector || selector.length > 2000 || selector.includes('\0')) throw new Error('工作区标识无效');
-  const { stdout } = await run(CLI, ['worktree', 'show', '--worktree', selector, '--json'], { timeout: 12_000, maxBuffer: 1024 * 1024 });
+  if (!selector || selector.length > 2000 || selector.includes('\0')) throw new Error('Invalid workspace identifier');
+  const { stdout } = await run(CLI, ['worktree', 'show', '--worktree', selector, '--json'], { timeout: 12_000, maxBuffer: 1024 * 1024, env: CLI_ENV });
   const response = JSON.parse(stdout);
   const row = response.result?.worktree;
-  if (!response.ok || !row || row.hostId && row.hostId !== 'local' || row.address?.environment !== 'local') throw new Error('提交阅读的本机工作区不可用');
+  if (!response.ok || !row || row.hostId && row.hostId !== 'local' || row.address?.environment !== 'local') throw new Error('The local workspace for the commit reader is unavailable');
   return { root: await realpath(row.path), selector: row.address.worktree };
 }
 
@@ -65,7 +86,7 @@ export async function matchDocument(root: string, text: string, exactOnly = fals
   const identity = sourceIdentity(text);
   const java = /^\s*(?:package\s+[\w.]+\s*;|import\s+(?:static\s+)?[\w.*]+\s*;|public\s+(?:(?:abstract|final|sealed)\s+)*(?:class|interface|enum|record)\s)/m.test(text);
   const files = await sourceFiles(root);
-  if (files.length > 50_000) throw new Error('工作区源码文件过多，请打开具体工程后重试');
+  if (files.length > 50_000) throw new Error('The workspace has too many source files; open a specific project and try again');
   const named = java && identity.names.length ? files.filter((file) => file.endsWith('.java') && identity.names.includes(path.basename(file, '.java'))) : files;
   const candidates = named.length ? named : files;
   const exact: string[] = [];
@@ -79,6 +100,7 @@ export async function matchDocument(root: string, text: string, exactOnly = fals
     const source = await readFile(canonical, 'utf8').catch(() => null);
     if (source === null) continue;
     if (source.replace(/\r\n/g, '\n') === text.replace(/\r\n/g, '\n')) exact.push(canonical);
+    else if (isLibrarySource(canonical)) continue; // copies of library classes only match themselves
     else if (java && identity.names.length && canonical.endsWith('.java')) {
       const other = sourceIdentity(source);
       if (other.packageName === identity.packageName && other.names.some((name) => identity.names.includes(name))) semantic.push(canonical);
@@ -110,6 +132,6 @@ export async function projectRoot(file: string, workspaceRoot: string): Promise<
 
 export async function documentContext(file: string, workspace: Workspace): Promise<DocumentContext> {
   const canonical = await realpath(file);
-  if (!inside(workspace.root, canonical) || !sourceExtensions.includes(path.extname(canonical).slice(1))) throw new Error('请选择当前工作区内的 Java、Vue 或 JS/TS 文件');
+  if (!inside(workspace.root, canonical) || !sourceExtensions.includes(path.extname(canonical).slice(1))) throw new Error('Choose a Java, Vue or JS/TS file inside the current workspace');
   return { uri: pathToFileURL(canonical).href, path: canonical, root: await projectRoot(canonical, workspace.root), workspace };
 }

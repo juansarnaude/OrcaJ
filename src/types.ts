@@ -5,13 +5,23 @@ export type NavigationKind = 'definition' | 'implementation' | 'references' | 't
 export type SourcePreview = { text: string; firstLine: number; range: Range; path: string };
 export type Viewport = { top: number; left: number };
 export type LocationSnapshot = Target & { viewport?: Viewport };
-export type Workspace = { root: string; selector: string };
+/** `hostWorkspaceId` is Orca's own id (`workspace.list`), present when the workspace was found through the in-process API. */
+export type Workspace = { root: string; selector: string; hostWorkspaceId?: string };
 export type Progress = (message: string) => void;
-export type Settings = { javaHome?: string; projectJavaHome?: string; languageServerHome?: string };
+export type Settings = { javaHome?: string; projectJavaHome?: string; languageServerHome?: string; extraEnv?: string };
 export type DocumentContext = { uri: string; path: string; root: string; workspace: Workspace };
 
+/** Orca stops idle workers; after a restart the worker knows no editor, and the editor reconnects when it sees this message. */
+export const SESSION_LOST = 'Lost the connection to the service (it restarted); reconnecting…';
+
 export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  if (!(error instanceof Error)) return String(error);
+  // Failed child processes (execFile) carry why they ended; "Command failed: …" alone hides a timeout or a crash.
+  const process = error as Error & { code?: unknown; signal?: unknown; killed?: boolean; stdout?: unknown };
+  // With --json the Orca CLI reports its failure on stdout, not stderr.
+  const output = typeof process.stdout === 'string' ? process.stdout.trim().slice(0, 400) : '';
+  const why = [process.killed ? 'killed by timeout' : '', process.signal ? `signal ${String(process.signal)}` : '', process.code !== undefined ? `code ${String(process.code)}` : '', output ? `output: ${output}` : ''].filter(Boolean);
+  return why.length ? `${error.message} (${why.join(', ')})` : error.message;
 }
 
 export function normalizeLocations(value: unknown): Target[] {
