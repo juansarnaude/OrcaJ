@@ -14,7 +14,7 @@ IntelliJ-style code navigation for Orca: Ctrl+Click to definition, implementatio
 
 ## Install
 
-Find **OrcaJ** in Orca's plugin directory, or run `orca plugin install juansarnaude/orcaj`.
+Find **OrcaJ** in Orca's plugin directory, or run `orca plugin install juansarnaude/OrcaJ`.
 
 ## Good to know before installing
 

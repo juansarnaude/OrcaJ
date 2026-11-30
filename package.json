@@ -46,10 +46,10 @@
   "author": "juansarnaude",
   "repository": {
     "type": "git",
-    "url": "https://github.com/juansarnaude/orcaj.git"
+    "url": "https://github.com/juansarnaude/OrcaJ.git"
   },
-  "homepage": "https://github.com/juansarnaude/orcaj",
+  "homepage": "https://github.com/juansarnaude/OrcaJ",
   "bugs": {
-    "url": "https://github.com/juansarnaude/orcaj/issues"
+    "url": "https://github.com/juansarnaude/OrcaJ/issues"
   }
 }
