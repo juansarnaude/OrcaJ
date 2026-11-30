@@ -29953,7 +29953,7 @@ async function chooseFile(index) {
     element("after-label").textContent = label(documents.after);
     merge = new MergeView({ parent: element("merge"), a: { doc: documents.before?.text ?? "", extensions: extensions(documents.before, "before", generation) }, b: { doc: documents.after?.text ?? "", extensions: extensions(documents.after, "after", generation) }, collapseUnchanged: { margin: 5, minSize: 8 }, gutter: true });
     element("empty").hidden = true;
-    element("chunks").textContent = `${merge.chunks.length} changes`;
+    element("chunks").textContent = `${merge.chunks.length} ${merge.chunks.length === 1 ? "change" : "changes"}`;
     element("previous").disabled = element("next").disabled = !merge.chunks.length;
     focused = documents.after ? merge.b : merge.a;
     lastSide = documents.after ? "after" : "before";
@@ -29987,7 +29987,7 @@ async function loadCommit() {
     delete preferences.file;
     persist();
     element("summary").textContent = `${selected.revision.slice(0, 8)} \xB7 ${selected.subject} \xB7 ${new Date(selected.date).toLocaleString()}`;
-    element("file-count").textContent = `${selected.files.length} files${selected.parent ? "" : " \xB7 root commit"}`;
+    element("file-count").textContent = `${selected.files.length} ${selected.files.length === 1 ? "file" : "files"}${selected.parent ? "" : " \xB7 root commit"}`;
     selected.files.forEach((file, index) => {
       const button = document.createElement("button");
       button.type = "button";

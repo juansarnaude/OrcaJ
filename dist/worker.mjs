@@ -4068,7 +4068,7 @@ var LanguageServer = class {
     try {
       const initialized = await this.request("initialize", {
         processId: process.pid,
-        clientInfo: { name: "OrcaJ", version: "0.5.0" },
+        clientInfo: { name: "OrcaJ", version: "0.5.1" },
         rootUri: pathToFileURL2(this.root).href,
         workspaceFolders: [{ uri: pathToFileURL2(this.root).href, name: path5.basename(this.root) }],
         capabilities: {
@@ -4522,7 +4522,7 @@ var WebLanguageServer = class {
     try {
       await this.request("initialize", {
         processId: process.pid,
-        clientInfo: { name: "OrcaJ", version: "0.5.0" },
+        clientInfo: { name: "OrcaJ", version: "0.5.1" },
         rootUri: pathToFileURL3(this.root).href,
         workspaceFolders: [{ uri: pathToFileURL3(this.root).href, name: path7.basename(this.root) }],
         capabilities: {

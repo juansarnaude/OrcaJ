@@ -53,7 +53,7 @@ export class WebLanguageServer implements NavigationServer {
     try {
       await this.request('initialize', {
         processId: process.pid,
-        clientInfo: { name: 'OrcaJ', version: '0.5.0' },
+        clientInfo: { name: 'OrcaJ', version: '0.5.1' },
         rootUri: pathToFileURL(this.root).href,
         workspaceFolders: [{ uri: pathToFileURL(this.root).href, name: path.basename(this.root) }],
         capabilities: {

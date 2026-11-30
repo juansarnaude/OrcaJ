@@ -1,5 +1,7 @@
 # OrcaJ
 
+![OrcaJ](assets/cover.png)
+
 IntelliJ-style code navigation for Orca: Ctrl+Click to definition, implementations, references, file search and back/forward, for Java (Spring, Maven/Gradle, Lombok), TypeScript/JavaScript and Vue.
 
 > **OrcaJ is an audited fork of [JumpLens](https://github.com/2589195970/JumpLens)** by 2589195970 (MIT license, preserved in `LICENSE`). All credit for the original plugin belongs to its author. See `AUDIT.md` for the security review of the original code and the status of every finding.

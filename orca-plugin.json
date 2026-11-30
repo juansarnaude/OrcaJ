@@ -2,8 +2,40 @@
   "manifestVersion": 2,
   "id": "orcaj",
   "name": "OrcaJ",
-  "version": "0.5.0",
-  "description": "Code navigation for Java, Vue and JS/TS, Java semantic coloring and same-version Git commit review, with One Dark and IDEA palettes.",
+  "version": "0.5.1",
+  "description": "IntelliJ-style code navigation: Ctrl+Click to definition, implementations, usages, file search and back/forward for Java (Spring, Maven/Gradle, Lombok), TypeScript and Vue. Library sources open as read-only tabs, plus a side-by-side Git commit reader.",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "OrcaJ: IntelliJ-style code navigation for Orca, with the implementations picker open next to the code"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshots/2-implementations.png",
+      "alt": "Implementations picker listing CardGateway and TransferGateway, with a read-only preview of the selected method",
+      "caption": "Ctrl+Alt+B lists every implementation, with a live preview"
+    },
+    {
+      "path": "assets/screenshots/3-references.png",
+      "alt": "References of the Order class grouped by file, with a preview of each usage",
+      "caption": "Shift+F12 finds usages, grouped by file"
+    },
+    {
+      "path": "assets/screenshots/1-editor.png",
+      "alt": "A Spring service with Lombok open in the OrcaJ editor, with navigation buttons and the connected status bar",
+      "caption": "Spring and Lombok aware, through Eclipse JDT LS"
+    },
+    {
+      "path": "assets/screenshots/4-find-file.png",
+      "alt": "File search for 'gate' matching three payment gateway classes, with a preview",
+      "caption": "Ctrl+Shift+N finds files by name or path"
+    },
+    {
+      "path": "assets/screenshots/5-commit-review.png",
+      "alt": "Side-by-side diff of a commit that adds a loyalty discount to the order service",
+      "caption": "Read any commit side by side, with same-version navigation"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.248"
   },

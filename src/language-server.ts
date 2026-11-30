@@ -115,7 +115,7 @@ export class LanguageServer {
     try {
       const initialized = await this.request<{ capabilities?: { semanticTokensProvider?: { legend?: TokenLegend } } }>('initialize', {
         processId: process.pid,
-        clientInfo: { name: 'OrcaJ', version: '0.5.0' },
+        clientInfo: { name: 'OrcaJ', version: '0.5.1' },
         rootUri: pathToFileURL(this.root).href,
         workspaceFolders: [{ uri: pathToFileURL(this.root).href, name: path.basename(this.root) }],
         capabilities: {
