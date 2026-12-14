@@ -75,6 +75,16 @@ The toolbar provides back, forward, definition, implementation, references and f
 | Quick definition | Alt+Space |
 | Find source file | Cmd+Shift+O, Windows/Linux Ctrl+Shift+N |
 | Back / Forward | macOS Cmd+[ / Cmd+], Windows/Linux Ctrl+Alt+Left arrow / Right arrow |
+| Spring endpoints by URL path | Cmd/Ctrl+Alt+E |
+| Recent files | Cmd/Ctrl+E |
+| File structure (outline) | Cmd/Ctrl+F12 |
+| Callers of the method under the cursor | Cmd/Ctrl+Alt+H |
+
+**Spring endpoints.** `Ctrl+Alt+E` searches `@GetMapping`, `@PostMapping`, `@PutMapping`, `@DeleteMapping`, `@PatchMapping` and `@RequestMapping` by URL (`/orders/{id}`), HTTP method or controller, joining the class-level prefix. It reads the annotations directly, so it works while Java is still importing. Constants in a mapping (`@GetMapping(Paths.ITEM)`) are shown as `{Paths.ITEM}`, not resolved.
+
+**Several implementations of one interface.** When an injection point has more than one candidate (`Ctrl+Alt+B` on the type), OrcaJ lists first the one Spring would most likely pick, with the reason: `@Primary`, a name that matches the field (`cardGateway` → `CardGateway`), or a matching `@Qualifier`. `@Profile`, `@Conditional`, `@Deprecated`, abstract and test classes go last. This is a reading aid, not Spring's resolution: it does not evaluate profiles or conditions.
+
+**Project JDK.** If you did not set "Project JDK" in the settings, OrcaJ reads the Java version from `pom.xml` (`maven.compiler.release/source`, `java.version`) or `build.gradle`, and uses the matching JDK it finds in the usual folders (`~/.jdks`, `Program Files\Java`, Adoptium, Microsoft, Zulu, Corretto, `/usr/lib/jvm`, SDKMAN, `JAVA_HOME`). If none matches, the language server keeps its own default.
 
 Multiple implementations or references are shown in the candidate selection window. Candidates show the symbol, package name, project path, signature and line number; type a name or path to filter, use the up/down keys to select, Enter to open, and Esc to return to the code. On the right is a read-only source preview with syntax highlighting. The preview selects Java, Vue, JS/TS, JSON, HTML, CSS, SCSS or Sass highlighting by the target's extension. JDK and dependency library sources are shown in a read-only overlay that Esc closes. Edits are synchronized through Orca's document session and use Orca's existing save flow; when an external file modification causes a conflict, the host's conflict handling is used.
 

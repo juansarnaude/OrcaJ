@@ -8,6 +8,7 @@ import type { Socket } from 'node:net';
 import { CACHE, childEnv, withProfile, type Runtime } from './runtime';
 import { brokerScript, openDaemon, type Daemon } from './jdtls-daemon';
 import { normalizeLocations, type NavigationKind, type Position, type Progress, type Target } from './types';
+import { callerTargets, flattenSymbols } from './symbols';
 import { decodeSemanticTokens, tokenTypes, tokenModifiers, type TokenLegend, type SemanticSpan } from './semantic';
 
 /** Knobs that trade start-up and import time for features; the benchmark varies them, the plugin uses the defaults. */
@@ -115,12 +116,12 @@ export class LanguageServer {
     try {
       const initialized = await this.request<{ capabilities?: { semanticTokensProvider?: { legend?: TokenLegend } } }>('initialize', {
         processId: process.pid,
-        clientInfo: { name: 'OrcaJ', version: '0.5.1' },
+        clientInfo: { name: 'OrcaJ', version: '0.6.0' },
         rootUri: pathToFileURL(this.root).href,
         workspaceFolders: [{ uri: pathToFileURL(this.root).href, name: path.basename(this.root) }],
         capabilities: {
           workspace: { configuration: true, workspaceFolders: true },
-          textDocument: { synchronization: { didSave: true }, definition: { linkSupport: true }, implementation: { linkSupport: true }, references: {},
+          textDocument: { synchronization: { didSave: true }, definition: { linkSupport: true }, implementation: { linkSupport: true }, references: {}, documentSymbol: { hierarchicalDocumentSymbolSupport: true }, callHierarchy: {},
             semanticTokens: { requests: { full: true, range: false }, tokenTypes, tokenModifiers, formats: ['relative'], multilineTokenSupport: false, overlappingTokenSupport: false } },
           window: { workDoneProgress: true },
           general: { positionEncodings: ['utf-16'] }
@@ -196,6 +197,19 @@ export class LanguageServer {
       targets = normalizeLocations(await this.request(`textDocument/${kind}`, params, signal));
     }
     return targets;
+  }
+
+  async symbols(uri: string, text: string, signal?: AbortSignal): Promise<Target[]> {
+    await this.sync(uri, text);
+    if (!this.serviceReady) await Promise.race([this.whenReady(), new Promise<void>((resolve) => { const timer = setTimeout(resolve, 30_000); timer.unref(); })]);
+    return flattenSymbols(uri, await this.request('textDocument/documentSymbol', { textDocument: { uri } }, signal));
+  }
+
+  async incomingCalls(uri: string, text: string, position: Position, signal?: AbortSignal): Promise<Target[]> {
+    await this.sync(uri, text);
+    const items = await this.request<unknown[] | null>('textDocument/prepareCallHierarchy', { textDocument: { uri }, position }, signal);
+    if (!items?.length) return [];
+    return callerTargets(await this.request('callHierarchy/incomingCalls', { item: items[0] }, signal));
   }
 
   private busy(): boolean { return Date.now() - this.lastActivity < 3000; }

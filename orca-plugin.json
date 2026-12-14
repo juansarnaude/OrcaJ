@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "orcaj",
   "name": "OrcaJ",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "IntelliJ-style code navigation: Ctrl+Click to definition, implementations, usages, file search and back/forward for Java (Spring, Maven/Gradle, Lombok), TypeScript and Vue. Library sources open as read-only tabs, plus a side-by-side Git commit reader.",
   "icon": "assets/icon.png",
   "cover": {

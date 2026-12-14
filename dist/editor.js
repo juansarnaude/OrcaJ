@@ -28743,7 +28743,7 @@ var TargetPicker = class {
     close.setAttribute("aria-label", "Close candidate picker");
     close.addEventListener("click", () => this.close());
     heading2.append(close);
-    this.input.placeholder = options.load ? "Search by file name or path\u2026" : "Filter by name, package or path\u2026";
+    this.input.placeholder = options.placeholder ?? options.load ? "Search by file name or path\u2026" : "Filter by name, package or path\u2026";
     this.input.spellcheck = false;
     this.input.autocomplete = "off";
     this.input.setAttribute("aria-label", "Filter navigation candidates");
@@ -29146,6 +29146,22 @@ function createState(text) {
           findFile();
           return true;
         } },
+        { key: "Mod-Alt-e", run: () => {
+          findEndpoint();
+          return true;
+        } },
+        { key: "Mod-e", run: () => {
+          showRecent();
+          return true;
+        } },
+        { key: "Mod-F12", run: () => {
+          showStructure();
+          return true;
+        } },
+        { key: "Mod-Alt-h", run: () => {
+          showCallers();
+          return true;
+        } },
         { key: "Shift-F12", run: () => {
           void navigate("references");
           return true;
@@ -29302,6 +29318,60 @@ function findFile() {
     const result = await request("files", { query }, signal);
     return { items: result.targets.map((target) => candidate(target)), total: result.total };
   } });
+}
+function findEndpoint() {
+  if (!connected || busy) return;
+  picker?.close();
+  picker = new TargetPicker({ title: "Endpoints", placeholder: "Search by URL path, HTTP method or controller\u2026", onClose: () => view.focus(), onError: (error) => status(errorMessage(error), true), load: async (query, signal) => {
+    const result = await request("endpoints", { query }, signal);
+    return { items: result.targets.map((target) => ({ ...candidate(target), title: target.symbol ?? target.label })), total: result.total };
+  } });
+}
+function showRecent() {
+  if (!connected || busy) return;
+  void request("recent", {}).then(({ targets }) => {
+    if (!targets.length) {
+      status("No other recent files yet");
+      return;
+    }
+    picker?.close();
+    picker = new TargetPicker({ title: "Recent files", onClose: () => view.focus(), items: targets.map((target) => candidate(target)), onError: (error) => status(errorMessage(error), true) });
+  }).catch((error) => status(errorMessage(error), true));
+}
+function showStructure() {
+  if (!connected || busy) return;
+  status("Reading the file structure\u2026");
+  void request("structure", { text: view.state.doc.toString() }).then(({ targets }) => {
+    if (!targets.length) {
+      status("No structure available yet; try again once the project is analyzed");
+      return;
+    }
+    picker?.close();
+    picker = new TargetPicker({ title: "Structure", placeholder: "Filter by member name\u2026", onClose: () => view.focus(), onError: (error) => status(errorMessage(error), true), items: targets.map((target) => ({
+      id: targetKey(target),
+      title: target.symbol ?? target.label,
+      context: [target.label, target.packageName, `line ${target.range.start.line + 1}`].filter(Boolean).join(" \xB7 "),
+      ...target.signature ? { detail: target.signature } : {},
+      preview: (signal) => request("preview", target, signal),
+      choose: () => {
+        reveal(target.range);
+      }
+    })) });
+    status("");
+  }).catch((error) => status(errorMessage(error), true));
+}
+function showCallers() {
+  if (!connected || busy) return;
+  status("Finding callers\u2026");
+  void request("callers", { text: view.state.doc.toString(), position: position(view.state.selection.main.head) }).then(({ targets }) => {
+    if (!targets.length) {
+      status("No callers found (place the cursor on a method name)");
+      return;
+    }
+    picker?.close();
+    picker = new TargetPicker({ title: "Callers", onClose: () => view.focus(), onError: (error) => status(errorMessage(error), true), items: targets.map((target) => candidate(target, false, true)) });
+    status(`Found ${targets.length} callers`);
+  }).catch((error) => status(errorMessage(error), true));
 }
 async function navigate(kind, previewOnly = false) {
   if (!connected || busy) return;

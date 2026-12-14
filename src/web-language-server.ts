@@ -10,6 +10,7 @@ import { childEnv } from './runtime';
 import type { NavigationServer } from './navigation-server';
 import { normalizeLocations, type NavigationKind, type Position, type Progress, type Target } from './types';
 import { uniqueTargets } from './candidates';
+import { callerTargets, flattenSymbols } from './symbols';
 import { vueOptionsNavigation } from './vue-options';
 
 /** Vue's standalone service handles both SFC virtual documents and JS/TS projects. */
@@ -58,7 +59,7 @@ export class WebLanguageServer implements NavigationServer {
         workspaceFolders: [{ uri: pathToFileURL(this.root).href, name: path.basename(this.root) }],
         capabilities: {
           workspace: { configuration: true, workspaceFolders: true },
-          textDocument: { synchronization: {}, definition: { linkSupport: true }, typeDefinition: { linkSupport: true }, implementation: { linkSupport: true }, references: {} },
+          textDocument: { synchronization: {}, definition: { linkSupport: true }, typeDefinition: { linkSupport: true }, implementation: { linkSupport: true }, references: {}, documentSymbol: { hierarchicalDocumentSymbolSupport: true }, callHierarchy: {} },
           general: { positionEncodings: ['utf-16'] }
         },
         initializationOptions: { typescript: { tsdk: path.join(modules, 'typescript/lib') }, vue: { hybridMode: false } }
@@ -112,6 +113,16 @@ export class WebLanguageServer implements NavigationServer {
       return uniqueTargets([...targets, ...vueOptionsNavigation(ts, parse, uri, text, position, kind)]);
     }
     return targets;
+  }
+  async symbols(uri: string, text: string, signal?: AbortSignal): Promise<Target[]> {
+    await this.sync(uri, text);
+    return flattenSymbols(uri, await this.request('textDocument/documentSymbol', { textDocument: { uri } }, signal));
+  }
+  async incomingCalls(uri: string, text: string, position: Position, signal?: AbortSignal): Promise<Target[]> {
+    await this.sync(uri, text);
+    const items = await this.request<unknown[] | null>('textDocument/prepareCallHierarchy', { textDocument: { uri }, position }, signal);
+    if (!items?.length) return [];
+    return callerTargets(await this.request('callHierarchy/incomingCalls', { item: items[0] }, signal));
   }
   async virtualText(): Promise<string> { throw new Error('This language service only offers a preview of on-disk source code'); }
   async close(uri: string): Promise<void> {

@@ -1,8 +1,11 @@
 import type { OrcaWorkerApi, PanelRequestContext } from 'orca/worker';
-import { readFile, realpath } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { activeWorkspace, CLI, CLI_ENV, documentContext, inside, sourceFiles, matchDocument } from './project';
+import { activeWorkspace, CLI, CLI_ENV, documentContext, grepFiles, inside, sourceFiles, matchDocument } from './project';
+import { parseEndpoints, type Endpoint } from './endpoints';
+import { detectProjectJdk, runtimeName } from './project-jdk';
+import { injectionName, rankBean } from './beans';
 import { ensureRuntime, run, type Runtime } from './runtime';
 import { LanguageServer } from './language-server';
 import { WebLanguageServer } from './web-language-server';
@@ -10,7 +13,7 @@ import type { NavigationServer } from './navigation-server';
 import { languageForPath } from './languages';
 import { NavigationHistory } from './history';
 import { searchTargets, sourcePreview, uniqueTargets } from './candidates';
-import { describeTarget, describeVirtualTarget } from './target-source';
+import { describeTarget, describeVirtualTarget, moduleOf } from './target-source';
 import { errorMessage, SESSION_LOST, type DocumentContext, type LocationSnapshot, type NavigationKind, type Range, type Settings, type Target, type Workspace } from './types';
 import { registerReview } from './review-worker';
 import { excludeFromGit, isLibrarySource, librarySourcePath, writeLibrarySource } from './library-source';
@@ -88,6 +91,11 @@ export default function activate(host: OrcaWorkerApi): void {
     if (servers.size >= 3) {
       const oldest = [...servers].sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
       if (oldest) { oldest[1].server.dispose(); servers.delete(oldest[0]); }
+    }
+    if (java && !(await orca.settings.get() as Settings).projectJavaHome) {
+      // No project JDK configured: use the installed one the build file asks for (pom.xml / build.gradle), if there is one.
+      const jdk = await detectProjectJdk(root).catch(() => undefined);
+      if (jdk) { resolved = { ...resolved!, projectJavaHome: jdk.home, projectJavaName: runtimeName(jdk.major) }; orca.log(`Project JDK detected from the build file: Java ${jdk.major} at ${jdk.home}`); }
     }
     const server = java ? new LanguageServer(root, resolved!, serverProgress, (message) => orca.log(message)) : new WebLanguageServer(root, serverProgress, (message) => orca.log(message));
     servers.set(key, { server, lastUsed: Date.now() });
@@ -195,6 +203,10 @@ export default function activate(host: OrcaWorkerApi): void {
     const session = { context, text, lastUsed: Date.now() };
     sessions.set(caller.panel.id, session);
     orca.log(`Java file bound: ${context.path}`);
+    if (!isLibrarySource(context.path)) {
+      const key = context.workspace.selector;
+      recents.set(key, [context.path, ...(recents.get(key) ?? []).filter((file) => file !== context.path)].slice(0, 40));
+    }
     if (previous && previous.context.uri !== context.uri && ![...sessions.values()].some((other) => other.context.uri === previous.context.uri)) {
       void servers.get(serverKey(previous.context))?.server.close(previous.context.uri).catch((error) => orca.log(errorMessage(error)));
     }
@@ -252,11 +264,100 @@ export default function activate(host: OrcaWorkerApi): void {
     if (typeof query !== 'string' || query.length > 300) throw new Error('Invalid file search query');
     const files = (await sourceFiles(session.context.workspace.root)).filter((file) => !isLibrarySource(file));
     const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
-    const targets = searchTargets(files.map((file) => ({ uri: pathToFileURL(file).href, label: path.relative(session.context.workspace.root, file), symbol: path.basename(file), range })), query);
+    const targets = searchTargets(files.map((file) => ({ uri: pathToFileURL(file).href, label: path.relative(session.context.workspace.root, file), symbol: path.basename(file), module: moduleOf(session.context.workspace.root, path.relative(session.context.workspace.root, file)), range })), query);
     const shown = targets.slice(0, 100);
     const allowed = permitted.get(caller.panel.id)!;
     for (const target of shown) allowed.add(target.uri);
     return { targets: shown, total: targets.length };
+  });
+
+  // Spring endpoints by path: read from the annotations, cached per file (size + mtime) so the second search is instant.
+  const endpointCache = new Map<string, { stamp: string; endpoints: Endpoint[] }>();
+  orca.panels.handle('endpoints', async (input, caller) => {
+    const session = sessionFor(caller);
+    const query = object(input).query;
+    if (typeof query !== 'string' || query.length > 300) throw new Error('Invalid endpoint search query');
+    const root = session.context.workspace.root;
+    const files = (await grepFiles(root, '@(Get|Post|Put|Delete|Patch|Request)Mapping', 'java')).filter((file) => !isLibrarySource(file));
+    const all: Target[] = [];
+    for (const file of files) {
+      const real = await realpath(file).catch(() => null);
+      if (!real || !inside(root, real)) continue;
+      const info = await stat(real).catch(() => null);
+      if (!info) continue;
+      const stamp = `${info.size}:${info.mtimeMs}`;
+      let entry = endpointCache.get(real);
+      if (entry?.stamp !== stamp) {
+        const text = await readFile(real, 'utf8').catch(() => '');
+        entry = { stamp, endpoints: parseEndpoints(text) };
+        endpointCache.set(real, entry);
+      }
+      const relative = path.relative(root, real);
+      const module = moduleOf(root, relative);
+      for (const endpoint of entry.endpoints) {
+        const position = { line: endpoint.line, character: endpoint.character };
+        all.push({ uri: pathToFileURL(real).href, range: { start: position, end: { line: endpoint.line, character: endpoint.character + endpoint.methodName.length } }, label: relative, symbol: `${endpoint.method} ${endpoint.path}`, signature: `${endpoint.className}#${endpoint.methodName}`, module, source: 'project' });
+      }
+    }
+    const targets = searchTargets(all, query);
+    const shown = targets.slice(0, 100);
+    const allowed = permitted.get(caller.panel.id)!;
+    for (const target of shown) allowed.add(target.uri);
+    orca.log(`Endpoints: ${all.length} in ${files.length} files, ${targets.length} match "${query}"`);
+    return { targets: shown, total: targets.length };
+  });
+
+  // Recent files of this workspace (Ctrl+E), most recent first, current file excluded. Kept while the worker lives.
+  const recents = new Map<string, string[]>();
+  orca.panels.handle('recent', async (_input, caller) => {
+    const session = sessionFor(caller);
+    const root = session.context.workspace.root;
+    const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+    const allowed = permitted.get(caller.panel.id)!;
+    const targets: Target[] = [];
+    for (const file of recents.get(session.context.workspace.selector) ?? []) {
+      if (file === session.context.path || !await stat(file).then(() => true, () => false)) continue;
+      const relative = path.relative(root, file);
+      const target = { uri: pathToFileURL(file).href, range, label: relative, symbol: path.basename(file), module: moduleOf(root, relative), source: 'project' as const };
+      allowed.add(target.uri);
+      targets.push(target);
+    }
+    return { targets };
+  });
+
+  // Outline of the current file (Ctrl+F12) and callers of the method under the cursor (Ctrl+Alt+H).
+  orca.panels.handle('structure', async (input, caller) => {
+    const session = sessionFor(caller);
+    const text = source(object(input).text);
+    session.text = text;
+    const server = await serverFor(session);
+    if (!server.symbols) return { targets: [] };
+    const targets = await server.symbols(session.context.uri, text, caller.signal);
+    const allowed = permitted.get(caller.panel.id)!;
+    for (const target of targets) allowed.add(target.uri);
+    return { targets };
+  });
+
+  orca.panels.handle('callers', async (input, caller) => {
+    const session = sessionFor(caller);
+    const data = object(input);
+    const text = source(data.text);
+    const position = object(data.position);
+    if (!Number.isInteger(position.line) || !Number.isInteger(position.character) || Number(position.line) < 0 || Number(position.character) < 0) throw new Error('Invalid position');
+    session.text = text;
+    const server = await serverFor(session);
+    if (!server.incomingCalls) return { targets: [] };
+    const found = uniqueTargets(await server.incomingCalls(session.context.uri, text, { line: Number(position.line), character: Number(position.character) }, caller.signal));
+    const allowed = permitted.get(caller.panel.id)!;
+    const texts = new Map<string, string>();
+    const targets: Target[] = [];
+    for (const target of found.slice(0, 200)) {
+      allowed.add(target.uri);
+      if (!target.uri.startsWith('file:')) { targets.push(describeVirtualTarget(target)); continue; }
+      if (!texts.has(target.uri)) texts.set(target.uri, await targetText(session, target, caller.signal).catch(() => ''));
+      targets.push({ ...describeTarget(target, texts.get(target.uri)!, session.context.workspace.root), symbol: target.symbol });
+    }
+    return { targets };
   });
 
   orca.panels.handle('sync', async (input, caller) => {
@@ -309,6 +410,18 @@ export default function activate(host: OrcaWorkerApi): void {
         if (!texts.has(target.uri)) texts.set(target.uri, await targetText(session, target, caller.signal).catch(() => ''));
         targets[index] = describeTarget(target, texts.get(target.uri)!, session.context.workspace.root);
       } else targets[index] = describeVirtualTarget(target);
+    }
+    if (effectiveKind === 'implementation' && targets.length > 1) {
+      // Several candidates for one injection point: put the one Spring would pick first, and say why.
+      const wanted = injectionName(text.split(/\r?\n/)[point.line] ?? '', point.character);
+      const ranked = targets.map((target, order) => {
+        const body = texts.get(target.uri);
+        if (!target.uri.startsWith('file:') || body === undefined) return { target, order, rank: 20 };
+        const { rank, badges } = rankBean(body, target.range, target.symbol, fileURLToPath(target.uri), wanted);
+        return { target: badges.length ? { ...target, signature: `${badges.join(' · ')} — ${target.signature ?? ''}` } : target, order, rank };
+      });
+      ranked.sort((a, b) => a.rank - b.rank || a.order - b.order);
+      targets = ranked.map((item) => item.target);
     }
     return { targets, kind: effectiveKind };
   });

@@ -82,6 +82,15 @@ export async function sourceFiles(root: string, extensions = sourceExtensions): 
   return stdout.split(/\r?\n/).filter(Boolean);
 }
 
+/** Files under `root` whose text matches the regular expression (ripgrep, so it respects the same exclusions as `sourceFiles`). */
+export async function grepFiles(root: string, pattern: string, extension: string): Promise<string[]> {
+  const { stdout } = await run(RG, ['-l', '--hidden', '-g', `*.${extension}`, '-g', '!**/{.git,node_modules,.gradle,.idea,target,build,dist,.orcaj}/**', '-e', pattern, root], { timeout: 15_000, maxBuffer: 16 * 1024 * 1024 }).catch((error) => {
+    if (error.code === 1) return { stdout: '' };
+    throw error;
+  });
+  return stdout.split(/\r?\n/).filter(Boolean);
+}
+
 export async function matchDocument(root: string, text: string, exactOnly = false): Promise<string[]> {
   const identity = sourceIdentity(text);
   const java = /^\s*(?:package\s+[\w.]+\s*;|import\s+(?:static\s+)?[\w.*]+\s*;|public\s+(?:(?:abstract|final|sealed)\s+)*(?:class|interface|enum|record)\s)/m.test(text);

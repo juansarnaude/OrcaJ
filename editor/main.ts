@@ -143,6 +143,10 @@ function createState(text: string): EditorState {
         { key: 'Alt-Space', run: () => { void navigate('definition', true); return true; } },
         { key: 'Mod-Shift-o', run: () => { findFile(); return true; } },
         { key: 'Ctrl-Shift-n', run: () => { findFile(); return true; } },
+        { key: 'Mod-Alt-e', run: () => { findEndpoint(); return true; } },
+        { key: 'Mod-e', run: () => { showRecent(); return true; } },
+        { key: 'Mod-F12', run: () => { showStructure(); return true; } },
+        { key: 'Mod-Alt-h', run: () => { showCallers(); return true; } },
         { key: 'Shift-F12', run: () => { void navigate('references'); return true; } },
         { key: 'Alt-F7', run: () => { void navigate('references'); return true; } },
         { key: 'Ctrl-Alt-ArrowLeft', mac: 'Mod-[', run: () => { void history('back'); return true; } },
@@ -262,6 +266,56 @@ function findFile(): void {
     const result = await request<{ targets: Target[]; total: number }>('files', { query }, signal);
     return { items: result.targets.map((target) => candidate(target)), total: result.total };
   } });
+}
+
+/** Spring endpoints by URL path (`GET /accounts/{id}`), read from the mapping annotations. */
+function findEndpoint(): void {
+  if (!connected || busy) return;
+  picker?.close();
+  picker = new TargetPicker({ title: 'Endpoints', placeholder: 'Search by URL path, HTTP method or controller…', onClose: () => view.focus(), onError: (error) => status(errorMessage(error), true), load: async (query, signal) => {
+    const result = await request<{ targets: Target[]; total: number }>('endpoints', { query }, signal);
+    return { items: result.targets.map((target) => ({ ...candidate(target), title: target.symbol ?? target.label })), total: result.total };
+  } });
+}
+
+/** Files opened recently in this workspace (Ctrl+E). */
+function showRecent(): void {
+  if (!connected || busy) return;
+  void request<{ targets: Target[] }>('recent', {}).then(({ targets }) => {
+    if (!targets.length) { status('No other recent files yet'); return; }
+    picker?.close();
+    picker = new TargetPicker({ title: 'Recent files', onClose: () => view.focus(), items: targets.map((target) => candidate(target)), onError: (error) => status(errorMessage(error), true) });
+  }).catch((error) => status(errorMessage(error), true));
+}
+
+/** Outline of this file (Ctrl+F12): jump to a class, method or field without leaving it. */
+function showStructure(): void {
+  if (!connected || busy) return;
+  status('Reading the file structure…');
+  void request<{ targets: Target[] }>('structure', { text: view.state.doc.toString() }).then(({ targets }) => {
+    if (!targets.length) { status('No structure available yet; try again once the project is analyzed'); return; }
+    picker?.close();
+    picker = new TargetPicker({ title: 'Structure', placeholder: 'Filter by member name…', onClose: () => view.focus(), onError: (error) => status(errorMessage(error), true), items: targets.map((target) => ({
+      id: targetKey(target), title: target.symbol ?? target.label,
+      context: [target.label, target.packageName, `line ${target.range.start.line + 1}`].filter(Boolean).join(' · '),
+      ...(target.signature ? { detail: target.signature } : {}),
+      preview: (signal) => request<SourcePreview>('preview', target, signal),
+      choose: () => { reveal(target.range); }
+    })) });
+    status('');
+  }).catch((error) => status(errorMessage(error), true));
+}
+
+/** Who calls the method under the cursor (Ctrl+Alt+H). */
+function showCallers(): void {
+  if (!connected || busy) return;
+  status('Finding callers…');
+  void request<{ targets: Target[] }>('callers', { text: view.state.doc.toString(), position: position(view.state.selection.main.head) }).then(({ targets }) => {
+    if (!targets.length) { status('No callers found (place the cursor on a method name)'); return; }
+    picker?.close();
+    picker = new TargetPicker({ title: 'Callers', onClose: () => view.focus(), onError: (error) => status(errorMessage(error), true), items: targets.map((target) => candidate(target, false, true)) });
+    status(`Found ${targets.length} callers`);
+  }).catch((error) => status(errorMessage(error), true));
 }
 
 async function navigate(kind: NavigationKind, previewOnly = false): Promise<void> {

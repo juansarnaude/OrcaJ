@@ -2,6 +2,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Target } from './types';
 
+/** The Maven/Gradle module of a workspace-relative path: everything before `src`, or the workspace folder itself. */
+export function moduleOf(workspaceRoot: string, relative: string): string {
+  const segments = relative.split(path.sep);
+  const sourceIndex = segments.indexOf('src');
+  return sourceIndex > 0 ? segments.slice(0, sourceIndex).join('/') : path.basename(workspaceRoot);
+}
+
 export function describeTarget(target: Target, text: string, workspaceRoot: string): Target {
   const lines = text.split(/\r?\n/);
   const line = lines[target.range.start.line] ?? '';

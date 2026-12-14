@@ -12,6 +12,10 @@ export interface NavigationServer {
   virtualText(uri: string, signal?: AbortSignal): Promise<string>;
   close(uri: string): Promise<void>;
   semanticTokens?(uri: string, text: string, signal?: AbortSignal): Promise<SemanticSpan[]>;
+  /** Outline of the file (classes, methods, fields), for the structure popup. */
+  symbols?(uri: string, text: string, signal?: AbortSignal): Promise<Target[]>;
+  /** Who calls the method under the cursor. */
+  incomingCalls?(uri: string, text: string, position: Position, signal?: AbortSignal): Promise<Target[]>;
   dispose(): void;
   /** Stops the server for good, including a shared one that `dispose()` would leave running for the next worker. */
   terminate?(): Promise<void>;

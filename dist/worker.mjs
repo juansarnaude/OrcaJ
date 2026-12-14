@@ -3043,8 +3043,8 @@ var require_main = __commonJS({
     exports.createMessageConnection = exports.createServerSocketTransport = exports.createClientSocketTransport = exports.createServerPipeTransport = exports.createClientPipeTransport = exports.generateRandomPipeName = exports.StreamMessageWriter = exports.StreamMessageReader = exports.SocketMessageWriter = exports.SocketMessageReader = exports.PortMessageWriter = exports.PortMessageReader = exports.IPCMessageWriter = exports.IPCMessageReader = void 0;
     var ril_1 = require_ril();
     ril_1.default.install();
-    var path12 = __require("path");
-    var os = __require("os");
+    var path13 = __require("path");
+    var os2 = __require("os");
     var crypto_1 = __require("crypto");
     var net_1 = __require("net");
     var api_1 = require_api();
@@ -3179,9 +3179,9 @@ var require_main = __commonJS({
       }
       let result;
       if (XDG_RUNTIME_DIR) {
-        result = path12.join(XDG_RUNTIME_DIR, `vscode-ipc-${randomSuffix}.sock`);
+        result = path13.join(XDG_RUNTIME_DIR, `vscode-ipc-${randomSuffix}.sock`);
       } else {
-        result = path12.join(os.tmpdir(), `vscode-${randomSuffix}.sock`);
+        result = path13.join(os2.tmpdir(), `vscode-${randomSuffix}.sock`);
       }
       const limit = safeIpcPathLengths.get(process.platform);
       if (limit !== void 0 && result.length > limit) {
@@ -3288,8 +3288,8 @@ var require_node = __commonJS({
 });
 
 // src/worker.ts
-import { readFile as readFile8, realpath as realpath5 } from "node:fs/promises";
-import path11 from "node:path";
+import { readFile as readFile9, realpath as realpath5, stat as stat4 } from "node:fs/promises";
+import path12 from "node:path";
 import { fileURLToPath as fileURLToPath5, pathToFileURL as pathToFileURL4 } from "node:url";
 
 // src/project.ts
@@ -3495,10 +3495,10 @@ async function ensureJava(settings, progress) {
     }
   }
   for (const java2 of candidates) if (java2 && await validJava(java2)) return java2;
-  const os = process.platform === "darwin" ? "mac" : process.platform === "linux" ? "linux" : process.platform === "win32" ? "windows" : null;
+  const os2 = process.platform === "darwin" ? "mac" : process.platform === "linux" ? "linux" : process.platform === "win32" ? "windows" : null;
   const architecture = process.arch === "arm64" ? "aarch64" : process.arch === "x64" ? "x64" : null;
-  if (!os || !architecture) throw new Error("Set the Java 25 installation folder in the plugin settings");
-  const build = TEMURIN[`${os}-${architecture}`];
+  if (!os2 || !architecture) throw new Error("Set the Java 25 installation folder in the plugin settings");
+  const build = TEMURIN[`${os2}-${architecture}`];
   if (!build) throw new Error("Set the Java 25 installation folder in the plugin settings");
   progress(`First use: preparing the Java runtime for the language service (Temurin ${TEMURIN_RELEASE})\u2026`);
   await extract(`${TEMURIN_BASE}${build.file}`, build.sha256, cached, progress);
@@ -3696,6 +3696,13 @@ async function sourceFiles(root, extensions = sourceExtensions) {
   });
   return stdout.split(/\r?\n/).filter(Boolean);
 }
+async function grepFiles(root, pattern, extension) {
+  const { stdout } = await run(RG, ["-l", "--hidden", "-g", `*.${extension}`, "-g", "!**/{.git,node_modules,.gradle,.idea,target,build,dist,.orcaj}/**", "-e", pattern, root], { timeout: 15e3, maxBuffer: 16 * 1024 * 1024 }).catch((error) => {
+    if (error.code === 1) return { stdout: "" };
+    throw error;
+  });
+  return stdout.split(/\r?\n/).filter(Boolean);
+}
 async function matchDocument(root, text, exactOnly = false) {
   const identity = sourceIdentity(text);
   const java = /^\s*(?:package\s+[\w.]+\s*;|import\s+(?:static\s+)?[\w.*]+\s*;|public\s+(?:(?:abstract|final|sealed)\s+)*(?:class|interface|enum|record)\s)/m.test(text);
@@ -3747,12 +3754,342 @@ async function documentContext(file, workspace) {
   return { uri: pathToFileURL(canonical).href, path: canonical, root: await projectRoot(canonical, workspace.root), workspace };
 }
 
+// src/endpoints.ts
+var MAPPING = /@(Get|Post|Put|Delete|Patch|Request)Mapping\b/g;
+var HTTP = ["GET", "POST", "PUT", "DELETE", "PATCH"];
+function maskComments(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i], next = text[i + 1];
+    if (c === '"' && text.startsWith('"""', i)) {
+      const end = text.indexOf('"""', i + 3);
+      const stop = end < 0 ? text.length : end + 3;
+      out += text.slice(i, stop);
+      i = stop - 1;
+    } else if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j;
+    } else if (c === "/" && next === "/") {
+      let j = i;
+      while (j < text.length && text[j] !== "\n") j++;
+      out += " ".repeat(j - i);
+      i = j - 1;
+    } else if (c === "/" && next === "*") {
+      const end = text.indexOf("*/", i + 2);
+      const stop = end < 0 ? text.length : end + 2;
+      out += text.slice(i, stop).replace(/[^\r\n]/g, " ");
+      i = stop - 1;
+    } else out += c;
+  }
+  return out;
+}
+function closing(text, open) {
+  const pair = { "(": ")", "{": "}" };
+  const start = text[open], end = pair[start];
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' || c === "'") {
+      i++;
+      while (i < text.length && text[i] !== c && text[i] !== "\n") i += text[i] === "\\" ? 2 : 1;
+      continue;
+    }
+    if (c === start) depth++;
+    else if (c === end && --depth === 0) return i;
+  }
+  return -1;
+}
+function splitTop(text) {
+  const parts = [];
+  let depth = 0, current = "", quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      current += c;
+      if (c === "\\") current += text[++i] ?? "";
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      current += c;
+      continue;
+    }
+    if ("({[".includes(c)) depth++;
+    else if (")}]".includes(c)) depth--;
+    if (c === "," && depth === 0) {
+      parts.push(current.trim());
+      current = "";
+    } else current += c;
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+function pathValues(expression) {
+  const inner = expression.trim().replace(/^\{([\s\S]*)\}$/, "$1");
+  const values = splitTop(inner).map((part) => {
+    const literal = part.match(/^"((?:[^"\\]|\\.)*)"$/);
+    return literal ? literal[1] : `{${part.replace(/\s+/g, "")}}`;
+  });
+  return values.length ? values : [""];
+}
+function methodValues(expression) {
+  return [...expression.matchAll(/\b([A-Z]{3,7})\b/g)].map((match) => match[1]).filter((name) => HTTP.includes(name) || ["HEAD", "OPTIONS", "TRACE"].includes(name));
+}
+function annotationArguments(args) {
+  let paths;
+  let methods = [];
+  for (const [index, part] of splitTop(args).entries()) {
+    const named = part.match(/^(\w+)\s*=\s*([\s\S]*)$/);
+    if (named) {
+      if (named[1] === "value" || named[1] === "path") paths = pathValues(named[2]);
+      else if (named[1] === "method") methods = methodValues(named[2]);
+    } else if (index === 0) paths = pathValues(part);
+  }
+  return { paths: paths ?? [""], methods };
+}
+function joinPaths(base, path13) {
+  const joined = `/${base}/${path13}`.replace(/\/{2,}/g, "/");
+  return joined.length > 1 ? joined.replace(/\/$/, "") : joined;
+}
+function annotationAt(masked, at) {
+  MAPPING.lastIndex = at;
+  const match = MAPPING.exec(masked);
+  if (!match || match.index !== at) return void 0;
+  let end = at + match[0].length;
+  let args = "";
+  let probe = end;
+  while (/\s/.test(masked[probe] ?? "")) probe++;
+  if (masked[probe] === "(") {
+    const close = closing(masked, probe);
+    if (close < 0) return void 0;
+    args = masked.slice(probe + 1, close);
+    end = close + 1;
+  }
+  const parsed = annotationArguments(args);
+  const kind = match[1].toUpperCase();
+  return { kind, start: at, end, paths: parsed.paths, methods: kind === "REQUEST" ? parsed.methods : [kind] };
+}
+function declarationAfter(masked, after) {
+  let i = after;
+  for (; ; ) {
+    while (/\s/.test(masked[i] ?? "")) i++;
+    if (masked[i] !== "@") break;
+    i++;
+    while (/[\w.]/.test(masked[i] ?? "")) i++;
+    let probe = i;
+    while (/\s/.test(masked[probe] ?? "")) probe++;
+    if (masked[probe] === "(") {
+      const close = closing(masked, probe);
+      if (close < 0) return void 0;
+      i = close + 1;
+    }
+  }
+  const stop = masked.slice(i).search(/[{;]/);
+  if (stop < 0) return void 0;
+  const header = masked.slice(i, i + stop);
+  const typeMatch = header.match(/\b(?:class|interface|record|enum)\s+([A-Za-z_$][\w$]*)/);
+  const bodyStart = i + stop;
+  if (typeMatch && masked[bodyStart] === "{") {
+    const nameAt = i + (typeMatch.index ?? 0) + typeMatch[0].length - typeMatch[1].length;
+    return { type: "class", name: typeMatch[1], nameAt, bodyStart, bodyEnd: closing(masked, bodyStart) };
+  }
+  const call = header.indexOf("(");
+  if (call < 0) return void 0;
+  const name = header.slice(0, call).match(/([A-Za-z_$][\w$]*)\s*$/);
+  if (!name) return void 0;
+  return { type: "method", name: name[1], nameAt: i + (name.index ?? 0), bodyStart, bodyEnd: bodyStart };
+}
+function parseEndpoints(text) {
+  const masked = maskComments(text);
+  const lineStarts = [0];
+  for (let i = 0; i < masked.length; i++) if (masked[i] === "\n") lineStarts.push(i + 1);
+  const where = (offset) => {
+    let low = 0, high = lineStarts.length - 1;
+    while (low < high) {
+      const mid = low + high + 1 >> 1;
+      if (lineStarts[mid] <= offset) low = mid;
+      else high = mid - 1;
+    }
+    return { line: low, character: offset - lineStarts[low] };
+  };
+  const classes = [];
+  const methods = [];
+  MAPPING.lastIndex = 0;
+  for (let match = MAPPING.exec(masked); match; match = MAPPING.exec(masked)) {
+    const annotation = annotationAt(masked, match.index);
+    if (!annotation) continue;
+    const declaration = declarationAfter(masked, annotation.end);
+    if (!declaration) continue;
+    if (declaration.type === "class") classes.push({ name: declaration.name, start: declaration.bodyStart, end: declaration.bodyEnd < 0 ? masked.length : declaration.bodyEnd, paths: annotation.paths });
+    else methods.push({ annotation, declaration });
+    MAPPING.lastIndex = annotation.end;
+  }
+  const found = [];
+  for (const { annotation, declaration } of methods) {
+    const owner = classes.filter((item) => item.start < declaration.nameAt && declaration.nameAt < item.end).sort((a, b) => b.start - a.start)[0];
+    const className = owner?.name ?? enclosingClass(masked, declaration.nameAt);
+    const { line, character } = where(declaration.nameAt);
+    for (const base of owner?.paths ?? [""]) for (const path13 of annotation.paths) {
+      for (const method of annotation.methods.length ? annotation.methods : ["ANY"]) found.push({ method, path: joinPaths(base, path13), className, methodName: declaration.name, line, character });
+    }
+  }
+  return found.sort((a, b) => a.line - b.line || a.method.localeCompare(b.method));
+}
+function enclosingClass(masked, at) {
+  let name = "";
+  for (const match of masked.slice(0, at).matchAll(/\b(?:class|interface|record)\s+([A-Za-z_$][\w$]*)/g)) name = match[1];
+  return name;
+}
+
+// src/project-jdk.ts
+import { access as access2, readFile as readFile4, readdir as readdir2 } from "node:fs/promises";
+import os from "node:os";
+import path4 from "node:path";
+var JAVA2 = process.platform === "win32" ? "java.exe" : "java";
+function normalizeJavaVersion(value) {
+  const match = value?.trim().match(/^(?:1\.)?(\d{1,2})$/);
+  return match ? Number(match[1]) : void 0;
+}
+function javaVersionFromPom(pom) {
+  const clean = pom.replace(/<!--[\s\S]*?-->/g, "");
+  const tag = (name) => clean.match(new RegExp(`<${name.replace(/\./g, "\\.")}>\\s*([^<\\s]+)\\s*</${name.replace(/\./g, "\\.")}>`))?.[1];
+  const resolve = (value) => value?.replace(/^\$\{([^}]+)\}$/, (_all, key) => tag(key) ?? "");
+  for (const name of ["maven.compiler.release", "java.version", "maven.compiler.source", "maven.compiler.target", "release", "source", "target"]) {
+    const version = normalizeJavaVersion(resolve(tag(name)));
+    if (version) return version;
+  }
+  return void 0;
+}
+function javaVersionFromGradle(script) {
+  const clean = script.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  const patterns = [/JavaLanguageVersion\.of\(\s*(\d+)\s*\)/, /JavaVersion\.VERSION_(\d+(?:_\d+)?)/, /(?:source|target)Compatibility\s*=?\s*['"]?(\d+(?:\.\d+)?)['"]?/, /jvmTarget\s*=\s*['"](\d+(?:\.\d+)?)['"]/];
+  for (const pattern of patterns) {
+    const version = normalizeJavaVersion(clean.match(pattern)?.[1]?.replace("_", "."));
+    if (version) return version;
+  }
+  return void 0;
+}
+async function projectJavaVersion(root) {
+  const pom = await readFile4(path4.join(root, "pom.xml"), "utf8").catch(() => "");
+  const fromPom = pom && javaVersionFromPom(pom);
+  if (fromPom) return fromPom;
+  for (const name of ["build.gradle", "build.gradle.kts"]) {
+    const script = await readFile4(path4.join(root, name), "utf8").catch(() => "");
+    const version = script && javaVersionFromGradle(script);
+    if (version) return version;
+  }
+  return void 0;
+}
+function jdkParents(env = process.env, home = os.homedir(), platform = process.platform) {
+  const parents = [path4.join(home, ".jdks"), path4.join(home, ".sdkman", "candidates", "java"), path4.join(home, ".gradle", "jdks")];
+  if (platform === "win32") {
+    for (const base of [env.ProgramFiles, env["ProgramFiles(x86)"], "C:\\Program Files"].filter(Boolean)) {
+      for (const vendor of ["Java", "Eclipse Adoptium", "Microsoft", "Zulu", "Amazon Corretto", "BellSoft", "Semeru", "AdoptOpenJDK"]) parents.push(path4.join(base, vendor));
+    }
+  } else if (platform === "darwin") parents.push("/Library/Java/JavaVirtualMachines");
+  else parents.push("/usr/lib/jvm", "/usr/java", "/opt/java");
+  return [...new Set(parents)];
+}
+async function majorOf(home) {
+  const release = await readFile4(path4.join(home, "release"), "utf8").catch(() => "");
+  return normalizeJavaVersion(release.match(/JAVA_VERSION="([^"]+)"/)?.[1]?.replace(/^(1\.\d+|\d+).*$/, "$1"));
+}
+async function installedJdks(parents = jdkParents(), extra = [process.env.JAVA_HOME]) {
+  const homes = extra.filter(Boolean);
+  for (const parent of parents) {
+    for (const entry of await readdir2(parent).catch(() => [])) {
+      homes.push(path4.join(parent, entry), path4.join(parent, entry, "Contents", "Home"));
+    }
+  }
+  const found = [];
+  for (const home of new Set(homes)) {
+    const major = await majorOf(home);
+    const hasJava = await access2(path4.join(home, "bin", JAVA2)).then(() => true, () => false);
+    if (major && hasJava) found.push({ home, major });
+  }
+  return found;
+}
+function runtimeName(major) {
+  return major === 8 ? "JavaSE-1.8" : `JavaSE-${major}`;
+}
+async function detectProjectJdk(root, jdks) {
+  const wanted = await projectJavaVersion(root);
+  if (!wanted) return void 0;
+  return (jdks ?? await installedJdks()).find((jdk) => jdk.major === wanted);
+}
+
+// src/beans.ts
+var SUFFIX = /(?:Impl|Implementation)$/;
+function injectionName(line, character) {
+  let end = character;
+  while (end < line.length && /[\w$]/.test(line[end])) end++;
+  const rest = line.slice(end);
+  return rest.match(/^\s*(?:<[^>]*>)?\s+([a-z_$][\w$]*)\s*(?:[;=,)]|$)/)?.[1];
+}
+function decoratorsAbove(lines, line) {
+  const collected = [lines[line] ?? ""];
+  for (let at = line - 1; at >= 0 && line - at <= 15; at--) {
+    const current = lines[at].trim();
+    if (/[;}]$/.test(current) || /^(?:package|import)\b/.test(current)) break;
+    collected.unshift(lines[at]);
+  }
+  return collected.join("\n");
+}
+function rankBean(text, range, className, file, wanted) {
+  const lines = text.split(/\r?\n/);
+  const header = decoratorsAbove(lines, range.start.line);
+  const badges = [];
+  let rank = 10;
+  const names = /* @__PURE__ */ new Set();
+  if (className) names.add(className.replace(SUFFIX, "").replace(/^./, (first) => first.toLowerCase()));
+  const named = header.match(/@(?:Component|Service|Repository|Controller|Bean)\(\s*(?:value\s*=\s*)?"([^"]+)"/)?.[1];
+  if (named) names.add(named);
+  if (/@Primary\b/.test(header)) {
+    badges.push("@Primary");
+    rank -= 4;
+  }
+  const qualifier = header.match(/@Qualifier\(\s*(?:value\s*=\s*)?"([^"]+)"/)?.[1];
+  if (qualifier) {
+    badges.push(`@Qualifier("${qualifier}")`);
+    names.add(qualifier);
+  }
+  if (wanted && [...names].some((name) => name.toLowerCase() === wanted.toLowerCase())) {
+    badges.unshift(`name matches "${wanted}"`);
+    rank -= 8;
+  }
+  const profile = header.match(/@Profile\(\s*(?:value\s*=\s*)?([^)]*)\)/)?.[1]?.replace(/\s+/g, " ").trim();
+  if (profile) {
+    badges.push(`@Profile(${profile})`);
+    rank += 2;
+  }
+  if (/@Conditional\w*\b/.test(header)) {
+    badges.push("@Conditional\u2026");
+    rank += 2;
+  }
+  if (/@Deprecated\b/.test(header)) {
+    badges.push("@Deprecated");
+    rank += 3;
+  }
+  if (/(?:^|[\\/])src[\\/]test[\\/]/.test(file)) {
+    badges.push("test");
+    rank += 6;
+  }
+  if (/\babstract\s+class\b/.test(header)) {
+    badges.push("abstract");
+    rank += 5;
+  }
+  return { rank, badges };
+}
+
 // src/language-server.ts
 var import_node2 = __toESM(require_node(), 1);
 import { spawn as spawn2 } from "node:child_process";
 import { createHash as createHash4 } from "node:crypto";
-import { cp, mkdir as mkdir4, readdir as readdir3, stat as stat3 } from "node:fs/promises";
-import path5 from "node:path";
+import { cp, mkdir as mkdir4, readdir as readdir4, stat as stat3 } from "node:fs/promises";
+import path6 from "node:path";
 import { pathToFileURL as pathToFileURL2 } from "node:url";
 
 // src/jdtls-daemon.ts
@@ -3760,20 +4097,20 @@ var import_node = __toESM(require_node(), 1);
 import { spawn } from "node:child_process";
 import { createHash as createHash3, randomBytes } from "node:crypto";
 import { existsSync as existsSync3 } from "node:fs";
-import { mkdir as mkdir3, readFile as readFile4, readdir as readdir2, rm as rm3, stat as stat2, utimes, writeFile as writeFile2 } from "node:fs/promises";
+import { mkdir as mkdir3, readFile as readFile5, readdir as readdir3, rm as rm3, stat as stat2, utimes, writeFile as writeFile2 } from "node:fs/promises";
 import { connect } from "node:net";
-import path4 from "node:path";
+import path5 from "node:path";
 import { fileURLToPath } from "node:url";
 var PROTOCOL = 1;
 var IDLE_MS = 8 * 60 * 6e4;
 var MAX_BROKERS = 3;
-var DAEMONS = path4.join(CACHE, "daemons");
+var DAEMONS = path5.join(CACHE, "daemons");
 function brokerScript() {
-  const file = path4.join(path4.dirname(fileURLToPath(import.meta.url)), "jdtls-broker.mjs");
+  const file = path5.join(path5.dirname(fileURLToPath(import.meta.url)), "jdtls-broker.mjs");
   return existsSync3(file) ? file : void 0;
 }
 function pipePath(key, platform = process.platform) {
-  return platform === "win32" ? `\\\\.\\pipe\\orcaj-jdtls-${key}` : path4.join(DAEMONS, `${key}.sock`);
+  return platform === "win32" ? `\\\\.\\pipe\\orcaj-jdtls-${key}` : path5.join(DAEMONS, `${key}.sock`);
 }
 function fingerprint(launch) {
   const env = Object.entries(launch.env).filter(([, value]) => value !== void 0).sort(([a], [b]) => a.localeCompare(b));
@@ -3799,7 +4136,7 @@ function tryConnect(pipe, timeoutMs) {
   });
 }
 async function projectToken(file) {
-  const existing = await readFile4(file, "utf8").then((text) => text.trim(), () => "");
+  const existing = await readFile5(file, "utf8").then((text) => text.trim(), () => "");
   if (/^[a-f0-9]{64}$/.test(existing)) return existing;
   const token = randomBytes(32).toString("hex");
   await writeFile2(file, token, { mode: 384 });
@@ -3809,8 +4146,8 @@ async function stopBroker(key, timeoutMs = 1e4) {
   const pipe = pipePath(key);
   const socket = await tryConnect(pipe, 1e3);
   if (!socket) return;
-  const token = await readFile4(path4.join(DAEMONS, `${key}.token`), "utf8").then((text) => text.trim(), () => "");
-  const spec = await readFile4(path4.join(DAEMONS, `${key}.json`), "utf8").then((text) => JSON.parse(text), () => ({}));
+  const token = await readFile5(path5.join(DAEMONS, `${key}.token`), "utf8").then((text) => text.trim(), () => "");
+  const spec = await readFile5(path5.join(DAEMONS, `${key}.json`), "utf8").then((text) => JSON.parse(text), () => ({}));
   const writer = new import_node.StreamMessageWriter(socket);
   await writer.write({ jsonrpc: "2.0", method: "orcaj/hello", params: { token, fingerprint: spec.fingerprint } }).catch(() => {
   });
@@ -3826,7 +4163,7 @@ async function stopBroker(key, timeoutMs = 1e4) {
   }
 }
 async function trimBrokers(keep) {
-  const specs = (await readdir2(DAEMONS).catch(() => [])).filter((name) => name.endsWith(".json"));
+  const specs = (await readdir3(DAEMONS).catch(() => [])).filter((name) => name.endsWith(".json"));
   const alive = [];
   for (const name of specs) {
     const key = name.slice(0, -5);
@@ -3834,7 +4171,7 @@ async function trimBrokers(keep) {
     const socket = await tryConnect(pipePath(key), 500);
     if (!socket) continue;
     socket.destroy();
-    alive.push({ key, used: (await stat2(path4.join(DAEMONS, name)).catch(() => void 0))?.mtimeMs ?? 0 });
+    alive.push({ key, used: (await stat2(path5.join(DAEMONS, name)).catch(() => void 0))?.mtimeMs ?? 0 });
   }
   alive.sort((a, b) => a.used - b.used);
   while (alive.length >= MAX_BROKERS) await stopBroker(alive.shift().key);
@@ -3844,12 +4181,12 @@ async function openDaemon(key, launch, log) {
   if (!script) throw new Error("broker not built");
   await mkdir3(DAEMONS, { recursive: true });
   const pipe = pipePath(key);
-  const specFile = path4.join(DAEMONS, `${key}.json`);
-  const logFile = path4.join(DAEMONS, `${key}.log`);
-  const tokenFile = path4.join(DAEMONS, `${key}.token`);
+  const specFile = path5.join(DAEMONS, `${key}.json`);
+  const logFile = path5.join(DAEMONS, `${key}.log`);
+  const tokenFile = path5.join(DAEMONS, `${key}.token`);
   const token = await projectToken(tokenFile);
   const wanted = fingerprint(launch);
-  const running = await readFile4(specFile, "utf8").then((text) => JSON.parse(text).fingerprint, () => void 0);
+  const running = await readFile5(specFile, "utf8").then((text) => JSON.parse(text).fingerprint, () => void 0);
   let socket = await tryConnect(pipe, 1e3);
   if (socket && running !== wanted) {
     log("Java server settings changed; restarting the shared Java server");
@@ -3904,6 +4241,36 @@ function normalizeLocations(value) {
     unique.set(key, { uri, range, label: decodeURIComponent(uri.split("/").pop()?.split("?")[0] ?? uri) });
   }
   return [...unique.values()];
+}
+
+// src/symbols.ts
+var KINDS = { 2: "module", 3: "namespace", 5: "class", 6: "method", 7: "property", 8: "field", 9: "constructor", 10: "enum", 11: "interface", 12: "function", 13: "variable", 14: "constant", 22: "enum member", 23: "struct", 26: "type parameter" };
+var SKIPPED = /* @__PURE__ */ new Set([13, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26]);
+function flattenSymbols(uri, value) {
+  const out = [];
+  const visit = (symbol, parents) => {
+    const range = symbol.selectionRange ?? symbol.location?.range ?? symbol.range;
+    if (!range || !SKIPPED.has(symbol.kind)) {
+      if (range) {
+        const container = symbol.containerName ? [symbol.containerName] : parents;
+        out.push({ uri: symbol.location?.uri ?? uri, range, label: KINDS[symbol.kind] ?? "symbol", symbol: symbol.name, signature: symbol.detail ?? "", packageName: container.join("."), source: "project" });
+      }
+    }
+    for (const child of symbol.children ?? []) visit(child, [...parents, symbol.name]);
+  };
+  if (Array.isArray(value)) for (const symbol of value) visit(symbol, []);
+  return out.filter((target) => target.uri === uri).sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character);
+}
+function callerTargets(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const call of value) {
+    const from = call.from;
+    if (!from?.uri || !from.selectionRange) continue;
+    const decodedName = decodeURIComponent(from.uri.split("/").pop()?.split("?")[0] ?? from.uri);
+    out.push({ uri: from.uri, range: call.fromRanges?.[0] ?? from.selectionRange, label: decodedName, symbol: from.name, signature: from.detail ?? "" });
+  }
+  return out;
 }
 
 // src/semantic.ts
@@ -3966,34 +4333,34 @@ var LanguageServer = class {
     return this.ready ??= this.launch();
   }
   async launch() {
-    const workspace = path5.join(CACHE, "workspaces", createHash4("sha256").update(this.root).digest("hex").slice(0, 24));
+    const workspace = path6.join(CACHE, "workspaces", createHash4("sha256").update(this.root).digest("hex").slice(0, 24));
     await mkdir4(workspace, { recursive: true });
-    const plugins = await readdir3(path5.join(this.runtime.server, "plugins"));
+    const plugins = await readdir4(path6.join(this.runtime.server, "plugins"));
     const launcher = plugins.find((file) => /^org\.eclipse\.equinox\.launcher_[^/]+\.jar$/.test(file));
     if (!launcher) throw new Error("JDT LS is missing its launcher component");
     const platform = process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "linux";
     const configNames = process.arch === "arm64" ? [`config_${platform}_arm`, `config_${platform}`] : [`config_${platform}`];
     let template;
     for (const name of configNames) {
-      const location = path5.join(this.runtime.server, name);
+      const location = path6.join(this.runtime.server, name);
       if (await stat3(location).then((s) => s.isDirectory(), () => false)) {
         template = location;
         break;
       }
     }
     if (!template) throw new Error("JDT LS is missing the configuration for this platform");
-    const config = path5.join(workspace, "configuration");
+    const config = path6.join(workspace, "configuration");
     await cp(template, config, { recursive: true, force: false });
     const args = ["-Declipse.application=org.eclipse.jdt.ls.core.id1", "-Dosgi.bundles.defaultStartLevel=4", "-Declipse.product=org.eclipse.jdt.ls.core.product", "-Djava.import.generatesMetadataFilesAtProjectRoot=false", "-Dlog.level=WARNING", "-Dfile.encoding=UTF-8", ...this.tuning.jvm ?? DEFAULT_JVM, "--add-modules=ALL-SYSTEM", "--add-opens", "java.base/java.util=ALL-UNNAMED", "--add-opens", "java.base/java.lang=ALL-UNNAMED"];
     const lombok = plugins.find((name) => /lombok.*\.jar$/i.test(name));
     if (this.runtime.lombok) args.push(`-javaagent:${this.runtime.lombok}`);
-    else if (lombok) args.push(`-javaagent:${path5.join(this.runtime.server, "plugins", lombok)}`);
-    args.push("-jar", path5.join(this.runtime.server, "plugins", launcher), "-configuration", config, "-data", path5.join(workspace, "data"));
+    else if (lombok) args.push(`-javaagent:${path6.join(this.runtime.server, "plugins", lombok)}`);
+    args.push("-jar", path6.join(this.runtime.server, "plugins", launcher), "-configuration", config, "-data", path6.join(workspace, "data"));
     const launch = { java: this.runtime.java, args, cwd: this.root, env: withProfile(childEnv(this.runtime.extraEnv)) };
     let daemon;
     if (this.tuning.shared !== false && brokerScript()) {
       try {
-        daemon = await openDaemon(path5.basename(workspace), launch, this.log);
+        daemon = await openDaemon(path6.basename(workspace), launch, this.log);
       } catch (error) {
         this.log(`Shared Java server unavailable, starting a private one: ${error instanceof Error ? error.message : error}`);
       }
@@ -4068,9 +4435,9 @@ var LanguageServer = class {
     try {
       const initialized = await this.request("initialize", {
         processId: process.pid,
-        clientInfo: { name: "OrcaJ", version: "0.5.1" },
+        clientInfo: { name: "OrcaJ", version: "0.6.0" },
         rootUri: pathToFileURL2(this.root).href,
-        workspaceFolders: [{ uri: pathToFileURL2(this.root).href, name: path5.basename(this.root) }],
+        workspaceFolders: [{ uri: pathToFileURL2(this.root).href, name: path6.basename(this.root) }],
         capabilities: {
           workspace: { configuration: true, workspaceFolders: true },
           textDocument: {
@@ -4078,6 +4445,8 @@ var LanguageServer = class {
             definition: { linkSupport: true },
             implementation: { linkSupport: true },
             references: {},
+            documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+            callHierarchy: {},
             semanticTokens: { requests: { full: true, range: false }, tokenTypes, tokenModifiers, formats: ["relative"], multilineTokenSupport: false, overlappingTokenSupport: false }
           },
           window: { workDoneProgress: true },
@@ -4158,6 +4527,20 @@ var LanguageServer = class {
       targets = normalizeLocations(await this.request(`textDocument/${kind}`, params, signal));
     }
     return targets;
+  }
+  async symbols(uri, text, signal) {
+    await this.sync(uri, text);
+    if (!this.serviceReady) await Promise.race([this.whenReady(), new Promise((resolve) => {
+      const timer = setTimeout(resolve, 3e4);
+      timer.unref();
+    })]);
+    return flattenSymbols(uri, await this.request("textDocument/documentSymbol", { textDocument: { uri } }, signal));
+  }
+  async incomingCalls(uri, text, position, signal) {
+    await this.sync(uri, text);
+    const items = await this.request("textDocument/prepareCallHierarchy", { textDocument: { uri }, position }, signal);
+    if (!items?.length) return [];
+    return callerTargets(await this.request("callHierarchy/incomingCalls", { item: items[0] }, signal));
   }
   busy() {
     return Date.now() - this.lastActivity < 3e3;
@@ -4240,15 +4623,15 @@ var LanguageServer = class {
 var import_node3 = __toESM(require_node(), 1);
 import { spawn as spawn3 } from "node:child_process";
 import { existsSync as existsSync5, watch } from "node:fs";
-import path7 from "node:path";
+import path8 from "node:path";
 import { pathToFileURL as pathToFileURL3 } from "node:url";
 import { createRequire as createRuntimeRequire } from "node:module";
 
 // src/web-runtime.ts
 import { createHash as createHash5, randomUUID as randomUUID2 } from "node:crypto";
 import { existsSync as existsSync4 } from "node:fs";
-import { cp as cp2, mkdir as mkdir5, readdir as readdir4, readFile as readFile5, rename as rename2, rm as rm4, writeFile as writeFile3 } from "node:fs/promises";
-import path6 from "node:path";
+import { cp as cp2, mkdir as mkdir5, readdir as readdir5, readFile as readFile6, rename as rename2, rm as rm4, writeFile as writeFile3 } from "node:fs/promises";
+import path7 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var MAX_TARBALL = 100 * 1024 * 1024;
 var PARALLEL = 6;
@@ -4280,40 +4663,40 @@ async function download2(entry) {
   return data;
 }
 async function install(entry, data, modules, scratch) {
-  const work = path6.join(scratch, randomUUID2());
+  const work = path7.join(scratch, randomUUID2());
   await mkdir5(work, { recursive: true });
   try {
-    const archive = path6.join(work, "package.tgz");
+    const archive = path7.join(work, "package.tgz");
     await writeFile3(archive, data);
-    const unpacked = path6.join(work, "out");
+    const unpacked = path7.join(work, "out");
     await mkdir5(unpacked);
     await run(systemTar(), ["-xzf", archive, "-C", unpacked], { timeout: 12e4 });
-    const tops = (await readdir4(unpacked, { withFileTypes: true })).filter((item) => item.isDirectory());
+    const tops = (await readdir5(unpacked, { withFileTypes: true })).filter((item) => item.isDirectory());
     if (tops.length !== 1) throw new Error(`Unexpected layout in ${entry.name}`);
-    const destination = path6.join(modules, ...entry.path.split("/"));
-    await mkdir5(path6.dirname(destination), { recursive: true });
-    await rename2(path6.join(unpacked, tops[0].name), destination);
+    const destination = path7.join(modules, ...entry.path.split("/"));
+    await mkdir5(path7.dirname(destination), { recursive: true });
+    await rename2(path7.join(unpacked, tops[0].name), destination);
   } finally {
     await rm4(work, { recursive: true, force: true });
   }
 }
 async function locate(progress) {
-  const here = path6.dirname(fileURLToPath2(import.meta.url));
-  const manifestFile = path6.join(here, "web-runtime.json");
+  const here = path7.dirname(fileURLToPath2(import.meta.url));
+  const manifestFile = path7.join(here, "web-runtime.json");
   if (!existsSync4(manifestFile)) {
-    const dist = existsSync4(path6.join(here, "web-runtime")) ? here : path6.resolve(here, "../dist");
-    return path6.join(dist, "web-runtime", "node_modules");
+    const dist = existsSync4(path7.join(here, "web-runtime")) ? here : path7.resolve(here, "../dist");
+    return path7.join(dist, "web-runtime", "node_modules");
   }
-  const text = await readFile5(manifestFile, "utf8");
+  const text = await readFile6(manifestFile, "utf8");
   const manifest = JSON.parse(text);
   validateManifest(manifest);
   const name = `web-runtime-${createHash5("sha256").update(text).digest("hex").slice(0, 16)}`;
-  const target = path6.join(CACHE, name);
-  if (existsSync4(path6.join(target, ".ready"))) return path6.join(target, "node_modules");
+  const target = path7.join(CACHE, name);
+  if (existsSync4(path7.join(target, ".ready"))) return path7.join(target, "node_modules");
   await mkdir5(CACHE, { recursive: true });
   const staging = `${target}.partial-${randomUUID2()}`;
-  const modules = path6.join(staging, "node_modules");
-  const scratch = path6.join(staging, ".download");
+  const modules = path7.join(staging, "node_modules");
+  const scratch = path7.join(staging, ".download");
   await mkdir5(scratch, { recursive: true });
   try {
     const ordered = [...manifest.packages].sort((a, b) => a.path.split("/node_modules/").length - b.path.split("/node_modules/").length);
@@ -4330,23 +4713,23 @@ async function locate(progress) {
       }
     }
     for (const relative of manifest.bundled) {
-      await cp2(path6.join(here, "web-runtime-bundled", ...relative.split("/")), path6.join(modules, ...relative.split("/")), { recursive: true });
+      await cp2(path7.join(here, "web-runtime-bundled", ...relative.split("/")), path7.join(modules, ...relative.split("/")), { recursive: true });
     }
     await rm4(scratch, { recursive: true, force: true });
-    await writeFile3(path6.join(staging, ".ready"), name);
+    await writeFile3(path7.join(staging, ".ready"), name);
     try {
       await rename2(staging, target);
     } catch (error) {
-      if (!existsSync4(path6.join(target, ".ready"))) throw error;
+      if (!existsSync4(path7.join(target, ".ready"))) throw error;
     }
   } finally {
     await rm4(staging, { recursive: true, force: true });
   }
-  for (const entry of await readdir4(CACHE).catch(() => [])) {
-    if (entry.startsWith("web-runtime-") && entry !== name && !entry.includes(".partial-")) await rm4(path6.join(CACHE, entry), { recursive: true, force: true }).catch(() => {
+  for (const entry of await readdir5(CACHE).catch(() => [])) {
+    if (entry.startsWith("web-runtime-") && entry !== name && !entry.includes(".partial-")) await rm4(path7.join(CACHE, entry), { recursive: true, force: true }).catch(() => {
     });
   }
-  return path6.join(target, "node_modules");
+  return path7.join(target, "node_modules");
 }
 
 // src/candidates.ts
@@ -4490,7 +4873,7 @@ var WebLanguageServer = class {
     const modules = await webRuntimeModules(this.progress);
     this.runtimeModules = modules;
     this.progress("Starting the Vue / TypeScript analysis service\u2026");
-    const child = spawn3(process.execPath, [path7.join(modules, "@vue/language-server/bin/vue-language-server.js"), "--stdio"], { cwd: this.root, env: { ...childEnv(), ...process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {} }, stdio: "pipe" });
+    const child = spawn3(process.execPath, [path8.join(modules, "@vue/language-server/bin/vue-language-server.js"), "--stdio"], { cwd: this.root, env: { ...childEnv(), ...process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {} }, stdio: "pipe" });
     this.child = child;
     child.stderr.on("data", (chunk) => {
       this.stderr = (this.stderr + String(chunk)).slice(-4e3);
@@ -4524,19 +4907,19 @@ var WebLanguageServer = class {
         processId: process.pid,
         clientInfo: { name: "OrcaJ", version: "0.5.1" },
         rootUri: pathToFileURL3(this.root).href,
-        workspaceFolders: [{ uri: pathToFileURL3(this.root).href, name: path7.basename(this.root) }],
+        workspaceFolders: [{ uri: pathToFileURL3(this.root).href, name: path8.basename(this.root) }],
         capabilities: {
           workspace: { configuration: true, workspaceFolders: true },
-          textDocument: { synchronization: {}, definition: { linkSupport: true }, typeDefinition: { linkSupport: true }, implementation: { linkSupport: true }, references: {} },
+          textDocument: { synchronization: {}, definition: { linkSupport: true }, typeDefinition: { linkSupport: true }, implementation: { linkSupport: true }, references: {}, documentSymbol: { hierarchicalDocumentSymbolSupport: true }, callHierarchy: {} },
           general: { positionEncodings: ["utf-16"] }
         },
-        initializationOptions: { typescript: { tsdk: path7.join(modules, "typescript/lib") }, vue: { hybridMode: false } }
+        initializationOptions: { typescript: { tsdk: path8.join(modules, "typescript/lib") }, vue: { hybridMode: false } }
       }, timeout);
       await connection.sendNotification("initialized", {});
       try {
         this.watcher = watch(this.root, { recursive: true }, (_event, filename) => {
           if (!filename || /(^|[/\\])(node_modules|\.git|dist|build|coverage)([/\\]|$)/.test(filename)) return;
-          const file = path7.resolve(this.root, filename);
+          const file = path8.resolve(this.root, filename);
           void connection.sendNotification("workspace/didChangeWatchedFiles", { changes: [{ uri: pathToFileURL3(file).href, type: existsSync5(file) ? 2 : 3 }] }).catch(() => {
           });
         });
@@ -4584,11 +4967,21 @@ var WebLanguageServer = class {
     const targets = normalizeLocations(await this.request(`textDocument/${kind}`, { textDocument: { uri }, position, ...kind === "references" ? { context: { includeDeclaration: false } } : {} }, signal));
     if (uri.endsWith(".vue") && (!targets.length || kind === "references")) {
       const require2 = createRuntimeRequire(import.meta.url);
-      const ts = require2(path7.join(this.runtimeModules, "typescript"));
-      const { parse } = require2(path7.join(this.runtimeModules, "@vue/compiler-dom"));
+      const ts = require2(path8.join(this.runtimeModules, "typescript"));
+      const { parse } = require2(path8.join(this.runtimeModules, "@vue/compiler-dom"));
       return uniqueTargets([...targets, ...vueOptionsNavigation(ts, parse, uri, text, position, kind)]);
     }
     return targets;
+  }
+  async symbols(uri, text, signal) {
+    await this.sync(uri, text);
+    return flattenSymbols(uri, await this.request("textDocument/documentSymbol", { textDocument: { uri } }, signal));
+  }
+  async incomingCalls(uri, text, position, signal) {
+    await this.sync(uri, text);
+    const items = await this.request("textDocument/prepareCallHierarchy", { textDocument: { uri }, position }, signal);
+    if (!items?.length) return [];
+    return callerTargets(await this.request("callHierarchy/incomingCalls", { item: items[0] }, signal));
   }
   async virtualText() {
     throw new Error("This language service only offers a preview of on-disk source code");
@@ -4639,19 +5032,24 @@ var NavigationHistory = class {
 };
 
 // src/target-source.ts
-import path8 from "node:path";
+import path9 from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
+function moduleOf(workspaceRoot, relative) {
+  const segments = relative.split(path9.sep);
+  const sourceIndex = segments.indexOf("src");
+  return sourceIndex > 0 ? segments.slice(0, sourceIndex).join("/") : path9.basename(workspaceRoot);
+}
 function describeTarget(target, text, workspaceRoot) {
   const lines = text.split(/\r?\n/);
   const line = lines[target.range.start.line] ?? "";
   const symbol = target.range.start.line === target.range.end.line ? line.slice(target.range.start.character, target.range.end.character) : void 0;
   const packageName = text.match(/^\s*package\s+([\w.]+)\s*;/m)?.[1];
   const file = target.uri.startsWith("file:") ? fileURLToPath3(target.uri) : void 0;
-  const relative = file ? path8.relative(workspaceRoot, file) : target.label;
-  const projectSource = !!file && relative !== ".." && !relative.startsWith(`..${path8.sep}`) && !path8.isAbsolute(relative);
-  const segments = relative.split(path8.sep);
+  const relative = file ? path9.relative(workspaceRoot, file) : target.label;
+  const projectSource = !!file && relative !== ".." && !relative.startsWith(`..${path9.sep}`) && !path9.isAbsolute(relative);
+  const segments = relative.split(path9.sep);
   const sourceIndex = segments.indexOf("src");
-  const module = projectSource ? sourceIndex > 0 ? segments.slice(0, sourceIndex).join("/") : path8.basename(workspaceRoot) : "Dependencias";
+  const module = projectSource ? sourceIndex > 0 ? segments.slice(0, sourceIndex).join("/") : path9.basename(workspaceRoot) : "Dependencias";
   const symbolName = symbol?.trim() || target.symbol;
   return { ...target, label: projectSource ? relative : target.label, ...symbolName ? { symbol: symbolName } : {}, ...packageName ? { packageName } : {}, module, source: projectSource ? "project" : "library", signature: line.trim(), preview: line.trim() };
 }
@@ -4666,15 +5064,15 @@ function describeVirtualTarget(target) {
 }
 
 // src/review-worker.ts
-import { readFile as readFile7 } from "node:fs/promises";
-import path10 from "node:path";
+import { readFile as readFile8 } from "node:fs/promises";
+import path11 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 
 // src/git-review.ts
 import { createHash as createHash6 } from "node:crypto";
 import { execFile as execFile2 } from "node:child_process";
-import { mkdir as mkdir6, readFile as readFile6, readdir as readdir5, realpath as realpath3, rename as rename3, rm as rm5, writeFile as writeFile4 } from "node:fs/promises";
-import path9 from "node:path";
+import { mkdir as mkdir6, readFile as readFile7, readdir as readdir6, realpath as realpath3, rename as rename3, rm as rm5, writeFile as writeFile4 } from "node:fs/promises";
+import path10 from "node:path";
 var sourceFile = /\.(?:java|xml|properties|gradle|kts|json|vue|[cm]?[jt]sx?|css|scss|sass|html|ya?ml)$|(?:^|\/)lombok\.config$/i;
 var ignored = /(?:^|\/)(?:node_modules|target|build|dist|package-output|\.git)\//;
 var snapshots = /* @__PURE__ */ new Map();
@@ -4690,9 +5088,9 @@ async function gitRepositories(workspaceRoot) {
   } catch {
   }
   const repositories = [];
-  for (const entry of (await readdir5(workspaceRoot, { withFileTypes: true })).slice(0, 300)) {
+  for (const entry of (await readdir6(workspaceRoot, { withFileTypes: true })).slice(0, 300)) {
     if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-    const candidate = await realpath3(path9.join(workspaceRoot, entry.name));
+    const candidate = await realpath3(path10.join(workspaceRoot, entry.name));
     if (!inside(workspaceRoot, candidate)) continue;
     try {
       const root = await realpath3((await git(candidate, ["rev-parse", "--show-toplevel"])).trim());
@@ -4748,14 +5146,14 @@ function readObjects(repository, objects) {
     child.stdin?.end(objects.join("\n") + "\n");
   });
 }
-async function revisionWorkspace(repository, revision, cacheRoot = path9.join(CACHE, "revisions")) {
+async function revisionWorkspace(repository, revision, cacheRoot = path10.join(CACHE, "revisions")) {
   if (!/^[a-f0-9]{40,64}$/.test(revision)) throw new Error("Historical analysis needs the full commit hash");
   const key = createHash6("sha256").update(`${repository}\0${revision}`).digest("hex").slice(0, 32);
-  const directory = path9.join(cacheRoot, key);
+  const directory = path10.join(cacheRoot, key);
   const old = snapshots.get(directory);
   if (old) return old;
   const prepare = async () => {
-    if (await readFile6(path9.join(directory, ".jumplens-ready"), "utf8").then((text) => text === revision, () => false)) return directory;
+    if (await readFile7(path10.join(directory, ".jumplens-ready"), "utf8").then((text) => text === revision, () => false)) return directory;
     const output = await git(repository, ["ls-tree", "-r", "-l", "-z", revision], 16 * 1024 * 1024);
     const files = [];
     for (const line of output.split("\0").filter(Boolean)) {
@@ -4763,7 +5161,7 @@ async function revisionWorkspace(repository, revision, cacheRoot = path9.join(CA
       const [mode, type, object2, size] = line.slice(0, at).trim().split(/\s+/);
       const filename = line.slice(at + 1);
       if (!/^100(?:644|755)$/.test(mode) || type !== "blob" || !sourceFile.test(filename) || ignored.test(filename)) continue;
-      if (!inside(directory, path9.resolve(directory, filename))) throw new Error("Invalid historical source path");
+      if (!inside(directory, path10.resolve(directory, filename))) throw new Error("Invalid historical source path");
       files.push({ path: filename, object: object2, size: Number(size) });
     }
     if (files.length > 2e4 || files.reduce((total, file) => total + file.size, 0) > 64 * 1024 * 1024) throw new Error("The historical project source exceeds the analysis cache limit; you can still read it with syntax highlighting");
@@ -4776,16 +5174,16 @@ async function revisionWorkspace(repository, revision, cacheRoot = path9.join(CA
         const end = contents.indexOf(10, offset);
         const header = contents.subarray(offset, end).toString("ascii");
         if (end < 0 || header !== `${file.object} blob ${file.size}` || end + 1 + file.size >= contents.length) throw new Error("Failed to read a historical source object");
-        const destination = path9.join(staging, file.path);
-        await mkdir6(path9.dirname(destination), { recursive: true });
+        const destination = path10.join(staging, file.path);
+        await mkdir6(path10.dirname(destination), { recursive: true });
         await writeFile4(destination, contents.subarray(end + 1, end + 1 + file.size));
         offset = end + 1 + file.size + 1;
       }
-      await writeFile4(path9.join(staging, ".jumplens-ready"), revision);
+      await writeFile4(path10.join(staging, ".jumplens-ready"), revision);
       try {
         await rename3(staging, directory);
       } catch (error) {
-        if (!await readFile6(path9.join(directory, ".jumplens-ready"), "utf8").then((text) => text === revision, () => false)) throw error;
+        if (!await readFile7(path10.join(directory, ".jumplens-ready"), "utf8").then((text) => text === revision, () => false)) throw error;
       }
       return directory;
     } finally {
@@ -4866,7 +5264,7 @@ function registerReview(orca, serverFor) {
     orca.panels.post("review-progress", { generation, message: `Analyzing the source of ${document.revision.slice(0, 8)}\u2026` }, { panel: caller.panel.id });
     const root = await revisionWorkspace(document.repository, document.revision);
     assertCurrent(state, generation, caller.signal);
-    const context = await documentContext(path10.join(root, document.path), { root, selector: state.workspace.selector });
+    const context = await documentContext(path11.join(root, document.path), { root, selector: state.workspace.selector });
     const server = await serverFor(context, document.text);
     assertCurrent(state, generation, caller.signal);
     return { state, document, context, server, generation, root };
@@ -4886,10 +5284,10 @@ function registerReview(orca, serverFor) {
     for (const target of targets.slice(0, 5)) {
       let text;
       if (target.uri.startsWith("jdt:")) text = await current.server.virtualText(target.uri, caller.signal);
-      else if (target.uri.startsWith("file:") && inside(current.root, fileURLToPath4(target.uri))) text = await readFile7(fileURLToPath4(target.uri), "utf8");
+      else if (target.uri.startsWith("file:") && inside(current.root, fileURLToPath4(target.uri))) text = await readFile8(fileURLToPath4(target.uri), "utf8");
       else continue;
       if (text.length > 4e5) continue;
-      results.push({ ...sourcePreview(text, target.range, target.uri.startsWith("file:") ? path10.relative(current.root, fileURLToPath4(target.uri)) : target.label), revision: current.document.revision });
+      results.push({ ...sourcePreview(text, target.range, target.uri.startsWith("file:") ? path11.relative(current.root, fileURLToPath4(target.uri)) : target.label), revision: current.document.revision });
     }
     assertCurrent(current.state, current.generation, caller.signal);
     return results;
@@ -5013,6 +5411,13 @@ function activate(host) {
         servers.delete(oldest[0]);
       }
     }
+    if (java && !(await orca.settings.get()).projectJavaHome) {
+      const jdk = await detectProjectJdk(root).catch(() => void 0);
+      if (jdk) {
+        resolved = { ...resolved, projectJavaHome: jdk.home, projectJavaName: runtimeName(jdk.major) };
+        orca.log(`Project JDK detected from the build file: Java ${jdk.major} at ${jdk.home}`);
+      }
+    }
     const server = java ? new LanguageServer(root, resolved, serverProgress, (message) => orca.log(message)) : new WebLanguageServer(root, serverProgress, (message) => orca.log(message));
     servers.set(key, { server, lastUsed: Date.now() });
     return server;
@@ -5039,7 +5444,7 @@ function activate(host) {
       const point = viewport;
       if (typeof point.top === "number" && typeof point.left === "number" && Number.isFinite(point.top) && Number.isFinite(point.left)) scroll = { top: Math.max(0, point.top), left: Math.max(0, point.left) };
     }
-    return { uri: session.context.uri, range: value, label: path11.basename(session.context.path), ...scroll ? { viewport: scroll } : {} };
+    return { uri: session.context.uri, range: value, label: path12.basename(session.context.path), ...scroll ? { viewport: scroll } : {} };
   }
   async function expectedDestination(workspace, text) {
     const wanted = text.replace(/\r\n/g, "\n");
@@ -5047,7 +5452,7 @@ function activate(host) {
       if (Date.now() - jump.at > 15e3) break;
       try {
         const file = await realpath5(fileURLToPath5(uri));
-        if (inside(workspace.root, file) && (await readFile8(file, "utf8")).replace(/\r\n/g, "\n") === wanted) return file;
+        if (inside(workspace.root, file) && (await readFile9(file, "utf8")).replace(/\r\n/g, "\n") === wanted) return file;
       } catch {
       }
     }
@@ -5068,7 +5473,7 @@ function activate(host) {
     const hostId = session.context.workspace.hostWorkspaceId;
     let opened = false;
     if (hostId) {
-      const relative = path11.relative(session.context.workspace.root, file).split(path11.sep).join("/");
+      const relative = path12.relative(session.context.workspace.root, file).split(path12.sep).join("/");
       opened = await orca.host.call("editor.open", { workspaceId: hostId, path: relative }).then(() => true, (error) => {
         orca.log(`editor.open failed, falling back to the CLI: ${errorMessage(error)}`);
         return false;
@@ -5109,7 +5514,7 @@ function activate(host) {
     const chosen = typeof data.path === "string" ? data.path : candidates.length === 1 ? candidates[0] : void 0;
     if (!chosen) {
       if (!candidates.length) throw new Error(data.readOnly === true ? "This read-only source differs from the workspace version; open the historical version from the OrcaJ commit reader" : "The matching file was not found in the current workspace; save the file and reconnect");
-      return { candidates: candidates.map((file) => ({ path: file, label: path11.relative(workspace.root, file) })) };
+      return { candidates: candidates.map((file) => ({ path: file, label: path12.relative(workspace.root, file) })) };
     }
     if (!candidates.includes(chosen)) throw new Error("The file match changed; choose again");
     const context = await documentContext(chosen, workspace);
@@ -5118,6 +5523,10 @@ function activate(host) {
     const session = { context, text, lastUsed: Date.now() };
     sessions.set(caller.panel.id, session);
     orca.log(`Java file bound: ${context.path}`);
+    if (!isLibrarySource(context.path)) {
+      const key = context.workspace.selector;
+      recents.set(key, [context.path, ...(recents.get(key) ?? []).filter((file) => file !== context.path)].slice(0, 40));
+    }
     if (previous && previous.context.uri !== context.uri && ![...sessions.values()].some((other) => other.context.uri === previous.context.uri)) {
       void servers.get(serverKey(previous.context))?.server.close(previous.context.uri).catch((error) => orca.log(errorMessage(error)));
     }
@@ -5151,7 +5560,7 @@ function activate(host) {
   async function targetText(session, target, signal) {
     const buffer = [...sessions.values()].find((other) => other.context.uri === target.uri);
     if (buffer) return buffer.text;
-    if (target.uri.startsWith("file:")) return readFile8(fileURLToPath5(target.uri), "utf8");
+    if (target.uri.startsWith("file:")) return readFile9(fileURLToPath5(target.uri), "utf8");
     if (target.uri.startsWith("jdt:")) return (await serverFor(session)).virtualText(target.uri, signal);
     throw new Error("Unsupported target document type");
   }
@@ -5159,7 +5568,7 @@ function activate(host) {
     const selected = object(input).path;
     const choices = sourceChoices.get(caller.panel.id);
     if (typeof selected !== "string" || !choices?.candidates.includes(selected)) throw new Error("The candidates for the current file changed; choose again");
-    return sourcePreview(await readFile8(selected, "utf8"), { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, path11.relative(choices.workspace.root, selected));
+    return sourcePreview(await readFile9(selected, "utf8"), { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, path12.relative(choices.workspace.root, selected));
   });
   orca.panels.handle("preview", async (input, caller) => {
     const target = object(input);
@@ -5173,11 +5582,96 @@ function activate(host) {
     if (typeof query !== "string" || query.length > 300) throw new Error("Invalid file search query");
     const files = (await sourceFiles(session.context.workspace.root)).filter((file) => !isLibrarySource(file));
     const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
-    const targets = searchTargets(files.map((file) => ({ uri: pathToFileURL4(file).href, label: path11.relative(session.context.workspace.root, file), symbol: path11.basename(file), range })), query);
+    const targets = searchTargets(files.map((file) => ({ uri: pathToFileURL4(file).href, label: path12.relative(session.context.workspace.root, file), symbol: path12.basename(file), module: moduleOf(session.context.workspace.root, path12.relative(session.context.workspace.root, file)), range })), query);
     const shown = targets.slice(0, 100);
     const allowed = permitted.get(caller.panel.id);
     for (const target of shown) allowed.add(target.uri);
     return { targets: shown, total: targets.length };
+  });
+  const endpointCache = /* @__PURE__ */ new Map();
+  orca.panels.handle("endpoints", async (input, caller) => {
+    const session = sessionFor(caller);
+    const query = object(input).query;
+    if (typeof query !== "string" || query.length > 300) throw new Error("Invalid endpoint search query");
+    const root = session.context.workspace.root;
+    const files = (await grepFiles(root, "@(Get|Post|Put|Delete|Patch|Request)Mapping", "java")).filter((file) => !isLibrarySource(file));
+    const all = [];
+    for (const file of files) {
+      const real = await realpath5(file).catch(() => null);
+      if (!real || !inside(root, real)) continue;
+      const info = await stat4(real).catch(() => null);
+      if (!info) continue;
+      const stamp = `${info.size}:${info.mtimeMs}`;
+      let entry = endpointCache.get(real);
+      if (entry?.stamp !== stamp) {
+        const text = await readFile9(real, "utf8").catch(() => "");
+        entry = { stamp, endpoints: parseEndpoints(text) };
+        endpointCache.set(real, entry);
+      }
+      const relative = path12.relative(root, real);
+      const module = moduleOf(root, relative);
+      for (const endpoint of entry.endpoints) {
+        const position = { line: endpoint.line, character: endpoint.character };
+        all.push({ uri: pathToFileURL4(real).href, range: { start: position, end: { line: endpoint.line, character: endpoint.character + endpoint.methodName.length } }, label: relative, symbol: `${endpoint.method} ${endpoint.path}`, signature: `${endpoint.className}#${endpoint.methodName}`, module, source: "project" });
+      }
+    }
+    const targets = searchTargets(all, query);
+    const shown = targets.slice(0, 100);
+    const allowed = permitted.get(caller.panel.id);
+    for (const target of shown) allowed.add(target.uri);
+    orca.log(`Endpoints: ${all.length} in ${files.length} files, ${targets.length} match "${query}"`);
+    return { targets: shown, total: targets.length };
+  });
+  const recents = /* @__PURE__ */ new Map();
+  orca.panels.handle("recent", async (_input, caller) => {
+    const session = sessionFor(caller);
+    const root = session.context.workspace.root;
+    const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+    const allowed = permitted.get(caller.panel.id);
+    const targets = [];
+    for (const file of recents.get(session.context.workspace.selector) ?? []) {
+      if (file === session.context.path || !await stat4(file).then(() => true, () => false)) continue;
+      const relative = path12.relative(root, file);
+      const target = { uri: pathToFileURL4(file).href, range, label: relative, symbol: path12.basename(file), module: moduleOf(root, relative), source: "project" };
+      allowed.add(target.uri);
+      targets.push(target);
+    }
+    return { targets };
+  });
+  orca.panels.handle("structure", async (input, caller) => {
+    const session = sessionFor(caller);
+    const text = source(object(input).text);
+    session.text = text;
+    const server = await serverFor(session);
+    if (!server.symbols) return { targets: [] };
+    const targets = await server.symbols(session.context.uri, text, caller.signal);
+    const allowed = permitted.get(caller.panel.id);
+    for (const target of targets) allowed.add(target.uri);
+    return { targets };
+  });
+  orca.panels.handle("callers", async (input, caller) => {
+    const session = sessionFor(caller);
+    const data = object(input);
+    const text = source(data.text);
+    const position = object(data.position);
+    if (!Number.isInteger(position.line) || !Number.isInteger(position.character) || Number(position.line) < 0 || Number(position.character) < 0) throw new Error("Invalid position");
+    session.text = text;
+    const server = await serverFor(session);
+    if (!server.incomingCalls) return { targets: [] };
+    const found = uniqueTargets(await server.incomingCalls(session.context.uri, text, { line: Number(position.line), character: Number(position.character) }, caller.signal));
+    const allowed = permitted.get(caller.panel.id);
+    const texts = /* @__PURE__ */ new Map();
+    const targets = [];
+    for (const target of found.slice(0, 200)) {
+      allowed.add(target.uri);
+      if (!target.uri.startsWith("file:")) {
+        targets.push(describeVirtualTarget(target));
+        continue;
+      }
+      if (!texts.has(target.uri)) texts.set(target.uri, await targetText(session, target, caller.signal).catch(() => ""));
+      targets.push({ ...describeTarget(target, texts.get(target.uri), session.context.workspace.root), symbol: target.symbol });
+    }
+    return { targets };
   });
   orca.panels.handle("sync", async (input, caller) => {
     const session = sessionFor(caller);
@@ -5225,6 +5719,17 @@ function activate(host) {
         targets[index] = describeTarget(target, texts.get(target.uri), session.context.workspace.root);
       } else targets[index] = describeVirtualTarget(target);
     }
+    if (effectiveKind === "implementation" && targets.length > 1) {
+      const wanted = injectionName(text.split(/\r?\n/)[point.line] ?? "", point.character);
+      const ranked = targets.map((target, order) => {
+        const body = texts.get(target.uri);
+        if (!target.uri.startsWith("file:") || body === void 0) return { target, order, rank: 20 };
+        const { rank, badges } = rankBean(body, target.range, target.symbol, fileURLToPath5(target.uri), wanted);
+        return { target: badges.length ? { ...target, signature: `${badges.join(" \xB7 ")} \u2014 ${target.signature ?? ""}` } : target, order, rank };
+      });
+      ranked.sort((a, b) => a.rank - b.rank || a.order - b.order);
+      targets = ranked.map((item) => item.target);
+    }
     return { targets, kind: effectiveKind };
   });
   orca.panels.handle("open", async (input, caller) => {
@@ -5254,7 +5759,7 @@ function activate(host) {
     if (target.uri.startsWith("jdt:")) return asLibraryTab(await (await serverFor(session)).virtualText(target.uri, caller.signal));
     if (!target.uri.startsWith("file:")) throw new Error("The current target document type is not supported");
     const file = await realpath5(fileURLToPath5(target.uri));
-    if (!inside(session.context.workspace.root, file)) return asLibraryTab(await readFile8(file, "utf8"));
+    if (!inside(session.context.workspace.root, file)) return asLibraryTab(await readFile9(file, "utf8"));
     const origin = originOf(session, data.origin, data.originViewport);
     await openFile(session, target);
     orca.log(`Java opened: ${file}:${target.range.start.line + 1} (${Date.now() - openStarted} ms)`);
