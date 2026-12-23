@@ -12,7 +12,8 @@
     "setup": "tsx scripts/setup.ts",
     "package": "npm run build && node scripts/package.mjs",
     "screenshots": "node scripts/store-shots.mjs",
-    "test:integration:web": "tsx scripts/web-integration.ts"
+    "test:integration:web": "tsx scripts/web-integration.ts",
+    "test:integration:hover": "tsx scripts/web-hover-integration.ts"
   },
   "dependencies": {
     "@codemirror/commands": "^6.10.0",
@@ -32,6 +33,7 @@
     "@lezer/lr": "1.4.12",
     "@vue/language-server": "2.2.12",
     "codemirror": "^6.0.2",
+    "marked": "18.4.4",
     "typescript": "5.9.3",
     "vscode-jsonrpc": "^8.2.1"
   },

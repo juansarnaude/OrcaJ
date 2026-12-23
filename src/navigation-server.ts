@@ -1,4 +1,4 @@
-import type { NavigationKind, Position, Target } from './types';
+import type { HoverResult, NavigationKind, Position, Target } from './types';
 import type { SemanticSpan } from './semantic';
 
 export interface NavigationServer {
@@ -9,6 +9,7 @@ export interface NavigationServer {
   whenReady(): Promise<void>;
   sync(uri: string, text: string): Promise<void>;
   navigate(uri: string, text: string, position: Position, kind: NavigationKind, signal?: AbortSignal): Promise<Target[]>;
+  hover?(uri: string, text: string, position: Position, signal?: AbortSignal): Promise<HoverResult | null>;
   virtualText(uri: string, signal?: AbortSignal): Promise<string>;
   close(uri: string): Promise<void>;
   semanticTokens?(uri: string, text: string, signal?: AbortSignal): Promise<SemanticSpan[]>;

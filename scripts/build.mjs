@@ -71,5 +71,5 @@ await writeFile('dist/web-runtime.json', JSON.stringify({ packages: fetched, bun
 console.log(`web runtime: ${fetched.length} packages from npm, ${bundled.length} bundled (${bundled.join(', ')})`);
 await build({ entryPoints: ['src/worker.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node22', outfile: 'dist/worker.mjs', packages: 'bundle', banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' } });
 execFileSync(process.execPath, ['--check', 'dist/worker.mjs']);
-await writeFile('dist/THIRD-PARTY-NOTICES.txt', 'CodeMirror and Lezer: MIT license, https://github.com/codemirror\nvscode-jsonrpc: MIT license, https://github.com/microsoft/vscode-languageserver-node\nEclipse JDT LS and Eclipse Temurin are downloaded separately from their official distribution services.\n');
+await writeFile('dist/THIRD-PARTY-NOTICES.txt', 'CodeMirror and Lezer: MIT license, https://github.com/codemirror\nMarked: MIT license, https://github.com/markedjs/marked\nvscode-jsonrpc: MIT license, https://github.com/microsoft/vscode-languageserver-node\nEclipse JDT LS and Eclipse Temurin are downloaded separately from their official distribution services.\n');
 await copyFile('editor/VUE-SYNTAX-LICENSE.txt', 'dist/VUE-SYNTAX-LICENSE.txt');

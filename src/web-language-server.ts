@@ -8,7 +8,7 @@ import { lspLanguage } from './languages';
 import { webRuntimeModules } from './web-runtime';
 import { childEnv } from './runtime';
 import type { NavigationServer } from './navigation-server';
-import { normalizeLocations, type NavigationKind, type Position, type Progress, type Target } from './types';
+import { normalizeLocations, type HoverResult, type NavigationKind, type Position, type Progress, type Target } from './types';
 import { uniqueTargets } from './candidates';
 import { callerTargets, flattenSymbols } from './symbols';
 import { vueOptionsNavigation } from './vue-options';
@@ -59,7 +59,7 @@ export class WebLanguageServer implements NavigationServer {
         workspaceFolders: [{ uri: pathToFileURL(this.root).href, name: path.basename(this.root) }],
         capabilities: {
           workspace: { configuration: true, workspaceFolders: true },
-          textDocument: { synchronization: {}, definition: { linkSupport: true }, typeDefinition: { linkSupport: true }, implementation: { linkSupport: true }, references: {}, documentSymbol: { hierarchicalDocumentSymbolSupport: true }, callHierarchy: {} },
+          textDocument: { synchronization: {}, hover: { contentFormat: ['markdown', 'plaintext'] }, definition: { linkSupport: true }, typeDefinition: { linkSupport: true }, implementation: { linkSupport: true }, references: {}, documentSymbol: { hierarchicalDocumentSymbolSupport: true }, callHierarchy: {} },
           general: { positionEncodings: ['utf-16'] }
         },
         initializationOptions: { typescript: { tsdk: path.join(modules, 'typescript/lib') }, vue: { hybridMode: false } }
@@ -114,6 +114,14 @@ export class WebLanguageServer implements NavigationServer {
     }
     return targets;
   }
+
+  async hover(uri: string, text: string, position: Position, signal?: AbortSignal): Promise<HoverResult | null> {
+    if (!this.analysisReady || signal?.aborted) return null;
+    await this.sync(uri, text);
+    if (signal?.aborted) return null;
+    return this.request<HoverResult | null>('textDocument/hover', { textDocument: { uri }, position }, signal);
+  }
+
   async symbols(uri: string, text: string, signal?: AbortSignal): Promise<Target[]> {
     await this.sync(uri, text);
     return flattenSymbols(uri, await this.request('textDocument/documentSymbol', { textDocument: { uri } }, signal));
