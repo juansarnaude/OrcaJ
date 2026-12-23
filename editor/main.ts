@@ -7,10 +7,11 @@ import { start } from './sync';
 import { setupPalette } from './palette';
 import { linkableAt, semanticHighlighting } from './semantic';
 import { ctrlLink } from './ctrl-link';
+import { dismissSymbolHover, symbolHover } from './symbol-hover';
 import type { SemanticSpan } from '../src/semantic';
 import { TargetPicker, type PickerItem } from './picker';
 import { targetKey } from '../src/candidates';
-import { errorMessage, SESSION_LOST, type NavigationKind, type Range, type SourcePreview, type Target, type Viewport } from '../src/types';
+import { errorMessage, SESSION_LOST, type HoverResult, type NavigationKind, type Position, type Range, type SourcePreview, type Target, type Viewport } from '../src/types';
 
 // Load timeline (ms since the frame started navigating), sent with the first attach to see where opening a file spends its time.
 const marks: Record<string, number> = { script: Math.round(performance.now()) };
@@ -45,6 +46,7 @@ function showLoading(): void {
 let requestId = 0;
 let activeRequest: AbortController | undefined;
 let synchronize: ReturnType<typeof setTimeout> | undefined;
+let syncInFlight: Promise<void> | undefined;
 let virtualView: EditorView | undefined;
 let replacing = false;
 let bindingVersion = 0;
@@ -129,12 +131,38 @@ if (/^\s*<(?:template|script|style)\b/m.test(doc.value)) language = 'vue';
 else if (/^\s*(?:import\s+.+['"]|export\s|(?:const|let)\s)/m.test(doc.value)) language = 'typescript';
 element('language-name').textContent = languageName(language);
 const fileStates = new Map<string, { state: EditorState; viewport: Viewport }>();
+
+function clearSyncTimer(): void {
+  clearTimeout(synchronize);
+  synchronize = undefined;
+}
+
+async function syncDocument(): Promise<void> {
+  clearSyncTimer();
+  const pending = request<void>('sync', { text: doc.value });
+  syncInFlight = pending;
+  try { await pending; }
+  finally { if (syncInFlight === pending) syncInFlight = undefined; }
+}
+
+async function hoverAt(position: Position, signal: AbortSignal): Promise<HoverResult | null> {
+  if (!connected || connecting || busy || !serverReady || language === 'java') return null;
+  const binding = bindingVersion;
+  // Flush only the already-pending language-service sync; hover never saves or sends the document again.
+  if (synchronize !== undefined) await syncDocument();
+  else if (syncInFlight) await syncInFlight;
+  if (!connected || signal.aborted || binding !== bindingVersion) return null;
+  const result = await request<HoverResult | null>('hover', { position }, signal);
+  return binding === bindingVersion ? result : null;
+}
+
 function createState(text: string): EditorState {
   return EditorState.create({
     doc: text,
     extensions: [languageMode.of(codeEditor(language)), semanticMode.of([]), theme, editMode.of(EditorState.readOnly.of(doc.readOnly)),
       EditorView.contentAttributes.of({ 'aria-label': 'Code', spellcheck: 'false' }),
       ctrlLink((from, signal) => request<{ ok: boolean }>('probe', { position: position(from) }, signal).then((result) => result.ok), linkableAt),
+      symbolHover(hoverAt),
       Prec.highest(keymap.of([
         { key: 'Mod-b', run: () => { void navigate('definition'); return true; } },
         { key: 'F12', run: () => { void navigate('definition'); return true; } },
@@ -153,7 +181,7 @@ function createState(text: string): EditorState {
         { key: 'Ctrl-Alt-ArrowRight', mac: 'Mod-]', run: () => { void history('forward'); return true; } },
         { key: 'Alt-ArrowLeft', run: () => { void history('back'); return true; } },
         { key: 'Alt-ArrowRight', run: () => { void history('forward'); return true; } },
-        { key: 'Escape', run: () => { closeResults(); return true; } }
+        { key: 'Escape', run: (editor) => { if (!dismissSymbolHover(editor)) closeResults(); return true; } }
       ])),
       EditorView.domEventHandlers({
         mousedown(event, editor) {
@@ -171,9 +199,9 @@ function createState(text: string): EditorState {
         doc.change(update.state.doc.toString());
         activeRequest?.abort();
         requestId++;
-        if (synchronize) clearTimeout(synchronize);
+        clearSyncTimer();
         if (connected) synchronize = setTimeout(() => {
-          void request('sync', { text: doc.value }).catch((error) => status(errorMessage(error), true));
+          void syncDocument().catch((error) => status(errorMessage(error), true));
         }, 600);
       })
     ]
@@ -183,11 +211,13 @@ const view = new EditorView({ parent: element('editor'), state: createState(doc.
 marks.view = Math.round(performance.now());
 doc.onReplace((text) => {
   picker?.close();
+  dismissSymbolHover(view);
   activeRequest?.abort();
   activeRequest = undefined;
   busy = false;
   requestId++;
-  if (synchronize) clearTimeout(synchronize);
+  clearSyncTimer();
+  syncInFlight = undefined;
   if (displayedUri) {
     fileStates.delete(displayedUri);
     fileStates.set(displayedUri, { state: view.state, viewport: viewport() });
@@ -320,7 +350,7 @@ function showCallers(): void {
 
 async function navigate(kind: NavigationKind, previewOnly = false): Promise<void> {
   if (!connected || busy) return;
-  if (synchronize) clearTimeout(synchronize);
+  clearSyncTimer();
   activeRequest?.abort();
   const controller = new AbortController();
   activeRequest = controller;
@@ -394,6 +424,7 @@ const closeVirtual = () => { virtualView?.destroy(); virtualView = undefined; vi
 element('close-virtual').addEventListener('click', closeVirtual);
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && virtualView) { event.preventDefault(); closeVirtual(); }
+  else if (event.key === 'Escape' && dismissSymbolHover(view)) event.preventDefault();
   else if (event.key === 'Tab' && virtualView) {
     const close = element('close-virtual');
     const content = element('virtual-editor').querySelector<HTMLElement>('.cm-content')!;
@@ -411,5 +442,5 @@ orca.plugin.on('reveal', (data) => { const value = data as { uri: string; range:
 orca.plugin.on('history', () => { void updateHistory().catch(() => {}); });
 // Keeps the worker (and the Java server it owns) alive while this editor is open.
 const keepalive = setInterval(() => { void orca.plugin.request('keepalive', {} as never, { timeoutMs: 30_000 }).catch(() => {}); }, 90_000);
-window.addEventListener('pagehide', () => { clearInterval(keepalive); activeRequest?.abort(); if (synchronize) clearTimeout(synchronize); void request('detach').catch(() => {}); doc.dispose(); });
+window.addEventListener('pagehide', () => { clearInterval(keepalive); dismissSymbolHover(view); activeRequest?.abort(); clearSyncTimer(); void request('detach').catch(() => {}); doc.dispose(); });
 void connect();

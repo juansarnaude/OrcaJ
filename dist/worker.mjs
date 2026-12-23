@@ -4910,7 +4910,7 @@ var WebLanguageServer = class {
         workspaceFolders: [{ uri: pathToFileURL3(this.root).href, name: path8.basename(this.root) }],
         capabilities: {
           workspace: { configuration: true, workspaceFolders: true },
-          textDocument: { synchronization: {}, definition: { linkSupport: true }, typeDefinition: { linkSupport: true }, implementation: { linkSupport: true }, references: {}, documentSymbol: { hierarchicalDocumentSymbolSupport: true }, callHierarchy: {} },
+          textDocument: { synchronization: {}, hover: { contentFormat: ["markdown", "plaintext"] }, definition: { linkSupport: true }, typeDefinition: { linkSupport: true }, implementation: { linkSupport: true }, references: {}, documentSymbol: { hierarchicalDocumentSymbolSupport: true }, callHierarchy: {} },
           general: { positionEncodings: ["utf-16"] }
         },
         initializationOptions: { typescript: { tsdk: path8.join(modules, "typescript/lib") }, vue: { hybridMode: false } }
@@ -4972,6 +4972,12 @@ var WebLanguageServer = class {
       return uniqueTargets([...targets, ...vueOptionsNavigation(ts, parse, uri, text, position, kind)]);
     }
     return targets;
+  }
+  async hover(uri, text, position, signal) {
+    if (!this.analysisReady || signal?.aborted) return null;
+    await this.sync(uri, text);
+    if (signal?.aborted) return null;
+    return this.request("textDocument/hover", { textDocument: { uri }, position }, signal);
   }
   async symbols(uri, text, signal) {
     await this.sync(uri, text);
@@ -5767,6 +5773,23 @@ function activate(host) {
     return { opened: true };
   });
   orca.panels.handle("keepalive", () => ({ ok: true }));
+  orca.panels.handle("hover", async (input, caller) => {
+    const session = sessions.get(caller.panel.id);
+    if (!session || caller.signal.aborted) return null;
+    const entry = servers.get(serverKey(session.context));
+    if (!entry?.server.analysisReady || !entry.server.hover) return null;
+    const position = object(object(input).position);
+    if (!Number.isInteger(position.line) || !Number.isInteger(position.character) || Number(position.line) < 0 || Number(position.character) < 0) throw new Error("Invalid position");
+    session.lastUsed = entry.lastUsed = Date.now();
+    const text = session.text;
+    try {
+      const result = await entry.server.hover(session.context.uri, text, { line: Number(position.line), character: Number(position.character) }, caller.signal);
+      return sessions.get(caller.panel.id) === session && session.text === text ? result : null;
+    } catch (error) {
+      if (caller.signal.aborted) return null;
+      throw error;
+    }
+  });
   orca.panels.handle("probe", async (input, caller) => {
     const session = sessionFor(caller);
     const position = object(object(input).position);

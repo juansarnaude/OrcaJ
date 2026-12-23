@@ -464,6 +464,24 @@ export default function activate(host: OrcaWorkerApi): void {
 
   // Orca stops a worker that gets no requests for a few minutes, and the Java server dies with it. Open editors ping while they live.
   orca.panels.handle('keepalive', () => ({ ok: true }));
+  orca.panels.handle('hover', async (input, caller) => {
+    const session = sessions.get(caller.panel.id);
+    if (!session || caller.signal.aborted) return null;
+    const entry = servers.get(serverKey(session.context));
+    if (!entry?.server.analysisReady || !entry.server.hover) return null;
+    const position = object(object(input).position);
+    if (!Number.isInteger(position.line) || !Number.isInteger(position.character) || Number(position.line) < 0 || Number(position.character) < 0) throw new Error('Invalid position');
+    session.lastUsed = entry.lastUsed = Date.now();
+    const text = session.text;
+    try {
+      const result = await entry.server.hover(session.context.uri, text, { line: Number(position.line), character: Number(position.character) }, caller.signal);
+      return sessions.get(caller.panel.id) === session && session.text === text ? result : null;
+    } catch (error) {
+      if (caller.signal.aborted) return null;
+      throw error;
+    }
+  });
+
   // Ctrl+hover underline: does this position resolve to something? Never starts a server and never waits for the import.
   orca.panels.handle('probe', async (input, caller) => {
     const session = sessionFor(caller);
